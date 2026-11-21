@@ -84,7 +84,7 @@ class SequenceModel():
             metric = self.metric_fn(y_batch, y_pred)
 
             sum_loss_train += float(loss.value)
-            sum_metric_train += metric
+            sum_metric_train += float(metric)
 
         loss_train = sum_loss_train / dataset_iterator.n_batches
         metric_train = sum_metric_train / dataset_iterator.n_batches
@@ -102,7 +102,7 @@ class SequenceModel():
             metric = self.metric_fn(y_batch, y_pred)
 
             sum_loss_val += float(loss.value)
-            sum_metric_val += metric
+            sum_metric_val += float(metric)
 
         loss_val = sum_loss_val / dataset_iterator.n_batches
         metric_val = sum_metric_val / dataset_iterator.n_batches
@@ -250,7 +250,7 @@ class EncDecTransformerModel(SequenceModel):
             metric = self.metric_fn(y_batch, y_pred)
     
             sum_loss_train += float(loss.value)
-            sum_metric_train += metric
+            sum_metric_train += float(metric)
     
         loss_train = sum_loss_train / dataset_iterator.n_batches
         metric_train = sum_metric_train / dataset_iterator.n_batches
@@ -272,7 +272,7 @@ class EncDecTransformerModel(SequenceModel):
             metric = self.metric_fn(y_batch, y_gen)
     
             sum_loss_val += float(loss.value)
-            sum_metric_val += metric
+            sum_metric_val += float(metric)
     
         loss_val = sum_loss_val / dataset_iterator.n_batches
         metric_val = sum_metric_val / dataset_iterator.n_batches

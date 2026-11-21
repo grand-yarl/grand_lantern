@@ -1,22 +1,43 @@
 import math
 from copy import copy, deepcopy
 from collections import defaultdict
+from typing import Union, List, Tuple, Callable
 from grandlantern.backend import np
+from numpy import ndarray
 
 
 EPS = 10e-10
 
 
 class Matrix:
+    """
+    Matrix class for neural network computation and backpropagation.
+    ------------------------------------------------------------------------------------------------------------------------------------------------------------
+    Attributes:
+        value (ndarray): Matrix values
+        shape (Tuple): Matrix shape
+        ndim (int): Number of dimensions of Matrix
+        grad_ (ndarray): Self gradient value. Defaults to None.
+        local_gradients_ (List[Tuple[:class:`Matrix`, function, str]]): Fuctions of local gradients to next Matrixes in computational graph. Defaults to None.
+        require_grad (bool, optional): Is required to compute gradients for this Matrix. Defaults to False.
+    -------------------------------------------------------------------------------------------------------------------------------------------------------------
+    """
 
-    value: np.ndarray
-    grad_: np.ndarray
-    local_gradients_: list
-    require_grad: bool
-    shape: tuple
+    value: ndarray
+    shape: Tuple
     ndim: int
+    grad_: ndarray
+    local_gradients_: List[Tuple['Matrix', Callable, str]]
+    require_grad: bool
 
-    def __init__(self, array, local_gradients=None, require_grad=False):
+    def __init__(self, array: Union[ndarray, 'Matrix'], local_gradients: list[tuple] = None, require_grad: bool = False):
+        """
+        Matrix class for neural network computation and backpropagation.
+        Args:
+            array (Union[ndarray, Matrix]): Matrix values
+            local_gradients (list[tuple], optional): Functions of local gradients to next Matrixes in computational graph. Defaults to None.
+            require_grad (bool, optional): Is required to compute gradients for this Matrix. Defaults to False.
+        """
         if local_gradients is None:
             local_gradients = []
         if isinstance(array, Matrix):
@@ -31,21 +52,33 @@ class Matrix:
         self.require_grad = require_grad
             
     @staticmethod
-    def _broadcast_gradient(grad, target_shape):
+    def _broadcast_gradient(grad: ndarray, target_shape: Tuple)-> ndarray:
+        """
+        Method for broadcasting or squezing gradient shape to values shape
+        Args:
+            grad (ndarray): Gradient value
+            target_shape (Tuple): Shape of target Matrix value
+
+        Raises:
+            ValueError: Cannot broadcast gradient to target_shape
+
+        Returns:
+            out (ndarray): Broadcasted gradient
+        """
         if grad.shape == target_shape:
             return grad.copy()
         if grad.ndim == 0:
             return np.full(target_shape, grad)
 
-        # 1. Суммируем лишние ВЕДУЩИЕ оси
+        # 1. Sum of extra LEADING axes
         while grad.ndim > len(target_shape):
             grad = grad.sum(axis=0)
 
-        # 2. Добавляем недостающие ВЕДУЩИЕ оси
+        # 2. Add nesessary LEADING axes
         while grad.ndim < len(target_shape):
             grad = grad[np.newaxis, ...]
 
-        # 3. Суммируем по осям, где target=1, а grad>1
+        # 3. Sum on axes, where target.shape = 1, grad.shape > 1
         sum_axes = tuple(
             i for i, (g, t) in enumerate(zip(grad.shape, target_shape))
             if t == 1 and g > 1
@@ -53,7 +86,7 @@ class Matrix:
         if sum_axes:
             grad = grad.sum(axis=sum_axes, keepdims=True)
 
-        # 4. Проверка совместимости (опционально, для раннего обнаружения багов)
+        # 4. Check of shape conditions
         for g, t in zip(grad.shape, target_shape):
             if g != t and g != 1:
                 raise ValueError(
@@ -62,7 +95,15 @@ class Matrix:
 
         return np.broadcast_to(grad, target_shape).copy()
 
-    def __add__(self, other):
+    def __add__(self, other: Union['Matrix', ndarray]) -> 'Matrix':
+        """
+        Matrix add to Matrix or np.ndarray
+        Args:
+            other (Union[Matrix, ndarray]): Matrix or array to add
+
+        Returns:
+            out (Matrix): self + other
+        """
         if not isinstance(other, Matrix):
             other = Matrix(other)
 
@@ -73,20 +114,50 @@ class Matrix:
         new_require_grad = self.require_grad or other.require_grad
 
         if self.require_grad:
-            def grad_self(grad, self_val = self_val, other_val = None):
+            def grad_self(grad: ndarray, self_val: ndarray = self_val, other_val: ndarray = other_val) -> ndarray:
+                """
+                Self gradient function of __add__ operation 
+                - d(f(x + y)) / dx = df / d(x + y) * d(x + y) / dx = df / d(x + y) 
+                Args:
+                    grad (ndarray): Input gradient df / d(x + y)
+                    self_val (ndarray, optional): Self value - x. Defaults to self_val.
+                    other_val (ndarray, optional): Other value - y. Defaults to other_val.
+
+                Returns:
+                    out_grad (ndarray): Self gradient
+                """
                 return Matrix._broadcast_gradient(grad, self_val.shape)
             
             new_local_gradients.append((self, grad_self, 'add'))
 
         if other.require_grad:
-            def grad_other(grad, self_val = None, other_val = other_val):
+            def grad_other(grad: ndarray, self_val: ndarray = self_val, other_val: ndarray = other_val) -> ndarray:
+                """
+                Other gradient function of __add__ operation 
+                - d(f(x + y)) / dy = df / d(x + y) * d(x + y) / dy = df / d(x + y) 
+                Args:
+                    grad (ndarray): Input gradient df / d(x + y)
+                    self_val (ndarray, optional): Self value - x. Defaults to self_val.
+                    other_val (ndarray, optional): Other value - y. Defaults to other_val.
+
+                Returns:
+                    out_grad (ndarray): Other gradient
+                """
                 return Matrix._broadcast_gradient(grad, other_val.shape)
             
             new_local_gradients.append((other, grad_other, 'add'))
         
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
-    def __sub__(self, other):
+    def __sub__(self, other: Union['Matrix', ndarray]) -> 'Matrix':
+        """
+        Matrix substraction from Martix or ndarray
+        Args:
+            other (Union[Matrix, ndarray]): Matrix or array to substract
+
+        Returns:
+            out (Matrix): self - other
+        """
         if not isinstance(other, Matrix):
             other = Matrix(other)
 
@@ -97,20 +168,50 @@ class Matrix:
         new_require_grad = self.require_grad or other.require_grad
 
         if self.require_grad:
-            def grad_self(grad, self_val = self_val, other_val = None):
+            def grad_self(grad: ndarray, self_val: ndarray = self_val, other_val: ndarray = other_val) -> ndarray:
+                """
+                Self gradient function of __sub__ operation 
+                - d(f(x - y)) / dx = df / d(x - y) * d(x - y) / dx = df / d(x - y) 
+                Args:
+                    grad (ndarray): Input gradient df / d(x - y)
+                    self_val (ndarray, optional): Self value - x. Defaults to self_val.
+                    other_val (ndarray, optional): Other value - y. Defaults to other_val.
+
+                Returns:
+                    out_grad (ndarray): Self gradient
+                """
                 return Matrix._broadcast_gradient(grad, self_val.shape)
         
             new_local_gradients.append((self, grad_self, 'sub'))
 
         if other.require_grad:
-            def grad_other(grad, self_val = None, other_val = other_val):
+            def grad_other(grad: ndarray, self_val: ndarray = self_val, other_val: ndarray = other_val) -> ndarray:
+                """
+                Other gradient function of __sub__ operation 
+                - d(f(x - y)) / dy = df / d(x - y) * d(x - y) / dy = df / d(x - y) * -1. 
+                Args:
+                    grad (ndarray): Input gradient df / d(x - y)
+                    self_val (ndarray, optional): Self value - x. Defaults to self_val.
+                    other_val (ndarray, optional): Other value - y. Defaults to other_val.
+
+                Returns:
+                    out_grad (ndarray): Other gradient
+                """
                 return Matrix._broadcast_gradient(-grad, other_val.shape)
             
             new_local_gradients.append((other, grad_other, 'sub'))
         
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
-    def __mul__(self, other):
+    def __mul__(self, other: Union['Matrix', ndarray]) -> 'Matrix':
+        """
+        Element wise Matrix multiplication with Matrix or ndarray
+        Args:
+            other (Union[Matrix, ndarray]): Matrix or array to multiply
+
+        Returns:
+            out (Matrix): self * other
+        """
         if not isinstance(other, Matrix):
             other = Matrix(other)
 
@@ -121,20 +222,50 @@ class Matrix:
         new_require_grad = self.require_grad or other.require_grad
 
         if self.require_grad:
-            def grad_self(grad, self_val = self_val, other_val = other_val):
+            def grad_self(grad: ndarray, self_val: ndarray = self_val, other_val: ndarray = other_val) -> ndarray:
+                """
+                Self gradient function of __mul__ operation 
+                - d(f(x * y)) / dx = df / d(x * y) * d(x * y) / dx = df / d(x * y) * y 
+                Args:
+                    grad (ndarray): Input gradient df / d(x * y)
+                    self_val (ndarray, optional): Self value - x. Defaults to self_val.
+                    other_val (ndarray, optional): Other value - y. Defaults to other_val.
+
+                Returns:
+                    out_grad (ndarray): Self gradient
+                """
                 return Matrix._broadcast_gradient(grad * other_val, self_val.shape)
             
             new_local_gradients.append((self, grad_self, 'mul'))
 
         if other.require_grad:
-            def grad_other(grad, self_val = self_val, other_val = other_val):
+            def grad_other(grad: ndarray, self_val: ndarray = self_val, other_val: ndarray = other_val) -> ndarray:
+                """
+                Other gradient function of __mul__ operation 
+                - d(f(x * y)) / dy = df / d(x * y) * d(x * y) / dy = df / d(x * y) * x 
+                Args:
+                    grad (ndarray): Input gradient df / d(x * y)
+                    self_val (ndarray, optional): Self value - x. Defaults to self_val.
+                    other_val (ndarray, optional): Other value - y. Defaults to other_val.
+
+                Returns:
+                    out_grad (ndarray): Other gradient
+                """
                 return Matrix._broadcast_gradient(grad * self_val, other_val.shape)
             
             new_local_gradients.append((other, grad_other, 'mul'))
         
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
-    def __truediv__(self, other):
+    def __truediv__(self, other: Union['Matrix', ndarray]) -> 'Matrix':
+        """
+        Element wise Matrix division on Matrix or ndarray
+        Args:
+            other (Union[Matrix, ndarray]): Matrix or array to devide on
+
+        Returns:
+            out (Matrix): self / other
+        """
         if not isinstance(other, Matrix):
             other = Matrix(other)
 
@@ -145,14 +276,36 @@ class Matrix:
         new_require_grad = self.require_grad or other.require_grad
             
         if self.require_grad:
-            def grad_self(grad, self_val = self_val, other_val = other_val):
+            def grad_self(grad: ndarray, self_val: ndarray = self_val, other_val: ndarray = other_val) -> ndarray:
+                """
+                Self gradient function of __truediv__ operation 
+                - d(f(x / y)) / dx = df / d(x / y) * d(x / y) / dx = df / d(x * y) * 1 / y 
+                Args:
+                    grad (ndarray): Input gradient df / d(x / y)
+                    self_val (ndarray, optional): Self value - x. Defaults to self_val.
+                    other_val (ndarray, optional): Other value - y. Defaults to other_val.
+
+                Returns:
+                    out_grad (ndarray): Self gradient
+                """
                 new_grad = grad / other_val
                 return Matrix._broadcast_gradient(new_grad, self_val.shape)
             
             new_local_gradients.append((self, grad_self, 'div'))
 
         if other.require_grad:
-            def grad_other(grad, self_val = self_val, other_val = other_val):
+            def grad_other(grad: ndarray, self_val: ndarray = self_val, other_val: ndarray = other_val) -> ndarray:
+                """
+                Other gradient function of __truediv__ operation 
+                - d(f(x / y)) / dy = df / d(x / y) * d(x / y) / dy = df / d(x / y) * -x / y^2
+                Args:
+                    grad (ndarray): Input gradient df / d(x * y)
+                    self_val (ndarray, optional): Self value - x. Defaults to self_val.
+                    other_val (ndarray, optional): Other value - y. Defaults to other_val.
+
+                Returns:
+                    out_grad (ndarray): Other gradient
+                """
                 new_grad = -grad * self_val / (other_val ** 2)
                 return Matrix._broadcast_gradient(new_grad, other_val.shape)
             
@@ -160,41 +313,96 @@ class Matrix:
 
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
-    def __radd__(self, other):
+    def __radd__(self, other: Union['Matrix', ndarray]) -> 'Matrix':
+        """
+        Matrix reverce add to Matrix or np.ndarray
+        Args:
+            other (Union[Matrix, ndarray]): Matrix or array to add
+        
+        Returns:
+            out (Matrix): other + self
+        """
         if not isinstance(other, Matrix):
             other = Matrix(other)
         return other + self
 
-    def __rsub__(self, other):
+    def __rsub__(self, other: Union['Matrix', ndarray]) -> 'Matrix':
+        """
+        Matrix reverce substraction from Martix or ndarray
+        Args:
+            other (Union[Matrix, ndarray]): Matrix or array to substract from
+        
+        Returns:
+            out (Matrix): other - self
+        """
         if not isinstance(other, Matrix):
             other = Matrix(other)
         return other - self
 
-    def __rmul__(self, other):
+    def __rmul__(self, other: Union['Matrix', ndarray]) -> 'Matrix':
+        """
+        Element wise Matrix reverce multiplication with Matrix or ndarray
+        Args:
+            other (Union[Matrix, ndarray]): Matrix or array to multiply
+
+        Returns:
+            out (Matrix): other * self
+        """
         if not isinstance(other, Matrix):
             other = Matrix(other)
         return other * self
 
-    def __rtruediv__(self, other):
+    def __rtruediv__(self, other: Union['Matrix', ndarray]) -> 'Matrix':
+        """
+        Element wise Matrix reverse division on Matrix or ndarray
+        Args:
+            other (Union[Matrix, ndarray]): Matrix or array to devide on
+
+        Returns:
+            out (Matrix): other / self
+        """
         if not isinstance(other, Matrix):
             other = Matrix(other)
         return other / self
 
-    def __neg__(self):
+    def __neg__(self) -> 'Matrix':
+        """
+        Negate Matrix 
+        Returns:
+            out (Matrix): -self
+        """
         self_val = self.value
         new_value = -self.value
         new_local_gradients = []
         new_require_grad = self.require_grad
 
         if self.require_grad:
-            def grad_self(grad, self_val = self_val):
+            def grad_self(grad: ndarray, self_val: ndarray = self_val) -> ndarray:
+                """
+                Self gradient function of __neg__ operation 
+                - d(f(-x)) / dx = df / d(-x) * d(-x) / dx = df / d(x) * -1. 
+                Args:
+                    grad (ndarray): Input gradient df / d(-x)
+                    self_val (ndarray, optional): Self value - x. Defaults to self_val.
+
+                Returns:
+                    out_grad (ndarray): Self gradient
+                """
                 return Matrix._broadcast_gradient(-grad, self_val.shape)
             
             new_local_gradients.append((self, grad_self, 'neg'))
 
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
-    def __matmul__(self, other):
+    def __matmul__(self, other: Union['Matrix', ndarray]) -> 'Matrix':
+        """
+        Matrix multiplication on Matrix or ndarray
+        Args:
+            other (Union[Matrix, ndarray]): Matrix or array to make matmul
+
+        Returns:
+            out (Matrix): Matmul of self and other (self @ other)
+        """
         if not isinstance(other, Matrix):
             other = Matrix(other)
 
@@ -205,7 +413,18 @@ class Matrix:
         new_require_grad = self.require_grad or other.require_grad
 
         if self.require_grad:
-            def grad_self(grad, self_val=self_val, other_val=other_val):
+            def grad_self(grad: ndarray, self_val: ndarray = self_val, other_val: ndarray = other_val) -> ndarray:
+                """
+                Self gradient function of __matmul__ operation 
+                - d(f(x @ y)) / dx = df / d(x @ y) @ d(x @ y) / dx = df / d(x @ y) @ y.T
+                Args:
+                    grad (ndarray): Input gradient df / d(x * y)
+                    self_val (ndarray, optional): Self value - x. Defaults to self_val.
+                    other_val (ndarray, optional): Other value - y. Defaults to other_val.
+
+                Returns:
+                    out_grad (ndarray): Self gradient
+                """
                 if self_val.ndim == 1:
                     new_grad = grad @ other_val.T
                 else:
@@ -215,7 +434,18 @@ class Matrix:
             new_local_gradients.append((self, grad_self, 'matmul'))
 
         if other.require_grad:
-            def grad_other(grad, self_val=self_val, other_val=other_val):
+            def grad_other(grad: ndarray, self_val: ndarray = self_val, other_val: ndarray = other_val) -> ndarray:
+                """
+                Other gradient function of __matmul__ operation 
+                - d(f(x @ y)) / dy = df / d(x @ y) @ d(x @ y) / dy = x.T @ df / d(x @ y)
+                Args:
+                    grad (ndarray): Input gradient df / d(x @ y)
+                    self_val (ndarray, optional): Self value - x. Defaults to self_val.
+                    other_val (ndarray, optional): Other value - y. Defaults to other_val.
+
+                Returns:
+                    out_grad (ndarray): Other gradient
+                """
                 if self_val.ndim == 1:
                     new_grad = np.outer(self_val, grad)
                 else:
@@ -226,94 +456,239 @@ class Matrix:
 
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
-    def __rmatmul__(self, other):
+    def __rmatmul__(self, other: Union['Matrix', ndarray]) -> 'Matrix':
+        """
+        Matrix reverse multiplication on Matrix or ndarray
+        Args:
+            other (Union[Matrix, ndarray]): Matrix or array to make matmul
+        
+        Returns:
+            out (Matrix): Matmul of other and self (other @ self)
+        """
         if not isinstance(other, Matrix):
             other = Matrix(other)
         return other @ self
 
-    def __pow__(self, power):
+    def __pow__(self, power: float) -> 'Matrix':
+        """
+        Element wise power Matrix operation
+        Args:
+            power (float): Power of operation
+
+        Returns:
+            out (Matrix): self ^ power
+        """
         self_val = self.value
         new_value = self_val ** power
         new_local_gradients = []
         new_require_grad = self.require_grad
 
         if self.require_grad:
-            def grad_self(grad, self_val = self_val, power = power):
+            def grad_self(grad: ndarray, self_val: ndarray = self_val, power: float = power) -> ndarray:
+                """
+                Self gradient function of __power__ operation 
+                - d(f(x^p)) / dx = df / d(x^p) * d(x^p) / dx = df / d(x^p) * p * x^(p-1) 
+                Args:
+                    grad (ndarray): Input gradient df / d(x^p)
+                    self_val (ndarray, optional): Self value - x. Defaults to self_val.
+                    power (float, optional): Power value - p. Defaults to power.
+
+                Returns:
+                    out_grad (ndarray): Self gradient
+                """
                 new_grad = grad * power * (self_val ** (power - 1))
                 return Matrix._broadcast_gradient(new_grad, self_val.shape)
             
             new_local_gradients.append((self, grad_self, 'pow'))
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
-    def __abs__(self):
+    def __abs__(self) -> 'Matrix':
+        """
+        Absolute all elements of Matrix
+        Returns:
+            out (Matrix): Absolute of Matrix
+        """
         self_val = self.value
         new_value = np.abs(self_val)
         new_local_gradients = []
         new_require_grad = self.require_grad
 
         if self.require_grad:
-            def grad_self(grad, self_val = self_val):
+            def grad_self(grad, self_val: ndarray = self_val) -> ndarray:
+                """
+                Self gradient function of __abs__ operation 
+                - d(f(|x|)) / dx = df / d(|x|) * d(|x|) / dx = df / d(|x|) * sign(x) 
+                Args:
+                    grad (ndarray): Input gradient df / d(|x|)
+                    self_val (ndarray, optional): Self value - x. Defaults to self_val.
+
+                Returns:
+                    out_grad (ndarray): Self gradient
+                """
                 new_grad = grad * np.sign(self_val)
                 return Matrix._broadcast_gradient(new_grad, self_val.shape)
             
             new_local_gradients.append((self, grad_self, 'abs'))
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
-    def reshape(self, shape):
+    def reshape(self, shape: Tuple[int]) -> 'Matrix':
+        """
+        Reshape matrix to new shape size
+        Args:
+            shape (Tuple[int]): New shape of Matrix
+
+        Returns:
+            out (Matrix): Reshaped Matrix
+        """
         self_val = self.value
         new_value = self_val.reshape(shape)
         new_local_gradients = []
         new_require_grad = self.require_grad
 
         if self.require_grad:
-            def grad_self(grad, self_val = self_val):
+            def grad_self(grad, self_val: ndarray = self_val) -> ndarray:
+                """
+                Self gradient function of reshape operation. Just reshape gradient back to self_val shape 
+                Args:
+                    grad (ndarray): Input gradient df / d(reshape(x))
+                    self_val (ndarray, optional): Self value - x. Defaults to self_val.
+
+                Returns:
+                    out_grad (ndarray): Self gradient
+                """
                 new_grad = grad.reshape(self_val.shape)
                 return new_grad
             
             new_local_gradients.append((self, grad_self, 'reshape'))
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
-    def transpose(self):
+    def transpose(self, axes: Tuple[int] = None) -> 'Matrix':
+        """
+        Transpose Matrix by axes. If no axes provided, transpose last 2 axes of Matrix. If Matrix ndim < 2 return self.
+        Args:
+            axes (Tuple[int]): Axes to permute. Default to None
+        Returns:
+            out (Matrix): Transposed Matrix
+        """
+        if (self.ndim < 2):
+            return self
+
         self_val = self.value
-        new_value = np.moveaxis(self_val, -1, -2)
+        if axes is None:
+            # Generate axes [0, 1, ..., N - 3, N - 1, N - 2]
+            axes = tuple(range(self.ndim - 2)) + (-1, -2)
+        # Make all positive axes
+        axes = tuple(map(lambda axis: axis + self.ndim if axis < 0 else axis, axes))
+
+        new_value = np.transpose(self_val, axes)
         new_local_gradients = []
         new_require_grad = self.require_grad
 
         if self.require_grad:
-            def grad_self(grad, self_val = self_val):
-                new_grad = np.moveaxis(grad, -1, -2)
-                return new_grad
+            def grad_self(grad: ndarray, self_val: ndarray = self_val, axes: Tuple[int] = axes):
+                """
+                Self gradient function of transpose operation. Just transpose gradient back to original shape
+                Args:
+                    grad (ndarray): Input gradient df / d(transpose(x))
+                    self_val (ndarray, optional): Self value - x. Defaults to self_val.
+                    axes (Tuple[int], optional): Axes of tranposed. Defaults to axes.
+
+                Returns:
+                    out_grad (ndarray): Self gradient
+                """
+                old_axes = tuple(np.argsort(axes).tolist())
+                return np.transpose(grad, old_axes)
             
             new_local_gradients.append((self, grad_self, 'transpose'))
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
-    def T(self):
+    def T(self) -> 'Matrix':
+        """
+        Transpose last 2 axes of Matrix
+        Returns:
+            out (Matrix): Transposed Matrix
+        """
         return self.transpose()
 
     @classmethod
-    def zeros(cls, shape, require_grad=False):
+    def zeros(cls, shape: Tuple[int], require_grad: bool = False) -> 'Matrix':
+        """
+        Create full zeros Matrix
+        Args:
+            shape (Tuple[int]): Shape of zeros Matrix
+            require_grad (bool, optional): Is required to compute gradients for this Matrix. Defaults to False.
+
+        Returns:
+            out (Matrix): Zeros Matrix
+        """
         new_value = np.zeros(shape)
         return Matrix(new_value, require_grad=require_grad)
 
     @classmethod
-    def ones(cls, shape, require_grad=False):
+    def ones(cls, shape: Tuple[int], require_grad: bool = False) -> 'Matrix':
+        """
+        Create Matrix full of ones
+        Args:
+            shape (Tuple[int]): Shape of one Matrix
+            require_grad (bool, optional): Is required to compute gradients for this Matrix. Defaults to False.
+        
+        Returns:
+            out (Matrix): Matrix of ones
+        """
         new_value = np.ones(shape)
         return Matrix(new_value, require_grad=require_grad)
 
     @classmethod
-    def normal(cls, shape, mean=0, std=1, require_grad=False):
+    def normal(cls, shape: Tuple[int], mean: float = 0, std: float = 1, require_grad: bool = False) -> 'Matrix':
+        """
+        Create Matrix with normally distributed random numbers of shape
+        Args:
+            shape (Tuple[int]): Shape of normal Matrix
+            mean (float, optional): Mean of normal distribution. Defaults to 0.
+            std (float, optional): Standard variation of normal distribution. Defaults to 1.
+            require_grad (bool, optional): Is required to compute gradients for this Matrix. Defaults to False.
+
+        Returns:
+            out (Matrix): Normally distributed Matrix
+        """
         new_value = np.random.normal(loc=mean, scale=std, size=shape)
         return Matrix(new_value, require_grad=require_grad)
 
     @classmethod
-    def uniform(cls, shape, low=-1, high=1, require_grad=False):
+    def uniform(cls, shape: Tuple[int], low: float = -1, high: float = 1, require_grad: bool = False):
+        """
+        Create Matrix with uniform distributed random numbers of shape
+        Args:
+            shape (Tuple[int]): Shape of normal Matrix
+            low (float, optional): Low border of uniform distribution. Defaults to -1.
+            high (float, optional): High border of uniform distribution. Defaults to 1.
+            require_grad (bool, optional): Is required to compute gradients for this Matrix. Defaults to False.
+
+        Returns:
+            out (Matrix): Uniform distributed Matrix
+        """
         new_value = np.random.uniform(low=low, high=high, size=shape)
         return Matrix(new_value, require_grad=require_grad)
 
     @classmethod
-    def stack(cls, stack_list, axis=0):
+    def stack(cls, stack_list: List['Matrix'], axis: int = 0) -> 'Matrix':
+        """
+        Stack Matrixes from list along axis (with axis creation)
+        Args:
+            stack_list (List[Matrix]): Stack list of Matrixes
+            axis (int, optional): Axis to stack along. Defaults to 0.
+
+        Raises:
+            ValueError: Empty concat list
+            ValueError: All Matrixes must have same ndim
+            ValueError: All Matrixes must be compatible shape
+
+        Returns:
+            out (Matrix): Stacked Matrix
+        """
         if not stack_list:
             raise ValueError("concat_list cannot be empty")
+        ndims = stack_list[0].ndim
         
         full_shape = list(stack_list[0].shape)
         full_shape.insert(axis, len(stack_list))
@@ -324,71 +699,134 @@ class Matrix:
         new_local_gradients = []
         new_require_grad = False
         for i in range(len(stack_list)):
+            if (stack_list[i].ndim != ndims):
+                raise ValueError(f"All tensors must have same ndim: {ndims} vs {stack_list[i].ndim}")
+            if stack_list[i].shape != stack_list[0].shape:
+                raise ValueError(f"Incompatible shapes: {stack_list[i].shape} vs {stack_list[0].shape}")
+                
             obj_val = stack_list[i].value
 
-            slices = []
-            for j in range(stack_list[0].ndim):
-                slices.append(slice(None))
+            slices = [slice(None) for _ in range(ndims)]
             slices.insert(axis, slice(i, i + 1, None))
             tuple_slices = tuple(slices)
 
             new_value[tuple_slices] = obj_val.reshape(new_shape)
 
             if (stack_list[i].require_grad):
-                def grad_self(grad, obj_val = obj_val, tuple_slices=tuple_slices):
+                def grad_obj(grad: ndarray, obj_val: ndarray = obj_val, tuple_slices: Tuple[int] = tuple_slices) -> ndarray:
+                    """
+                    Stack element gradient. It is just corresponding slice from big gradient.
+                    Args:
+                        grad (ndarray): Input gradient df / d(stack(x))
+                        obj_val (ndarray, optional): Object value - x[i]. Defaults to obj_val.
+                        tuple_slices (Tuple[int], optional): Slice for object of big Matrix. Defaults to tuple_slices.
+
+                    Returns:
+                        out_grad (ndarray): Object gradient
+                    """
                     new_grad = grad[tuple_slices]
                     return new_grad.reshape(obj_val.shape)
 
                 new_require_grad = True
-                new_local_gradients.append((stack_list[i], grad_self, 'stack'))
+                new_local_gradients.append((stack_list[i], grad_obj, 'stack'))
 
         return Matrix(new_value, new_local_gradients, new_require_grad)
     
     @classmethod
-    def concat(cls, concat_list, axis=-1):
+    def concat(cls, concat_list: List['Matrix'], axis: int = -1) -> 'Matrix':
+        """
+        Concatinate Matrix along axis (without axis creation)
+        Args:
+            concat_list (List[Matrix]): List of Matrixes to concat
+            axis (int, optional): Axis to concat along. Defaults to -1.
+
+        Raises:
+            ValueError: Empty concat list
+            ValueError: All Matrixes must have same ndim
+            ValueError: All Matrixes must be compatible shape
+
+        Returns:
+            out (Matrix): Concatinated Matrix
+        """
         if not concat_list:
             raise ValueError("concat_list cannot be empty")
 
-        ndim = concat_list[0].ndim
+        ndims = concat_list[0].ndim
         if axis < 0:
-            axis = ndim + axis
+            axis = ndims + axis
 
-        for t in concat_list:
-            if t.ndim != ndim:
-                raise ValueError(f"All tensors must have same ndim: {ndim} vs {t.ndim}")
-            for ax in range(ndim):
-                if ax != axis and t.shape[ax] != concat_list[0].shape[ax]:
-                    raise ValueError(f"Incompatible shapes at axis {ax}: {t.shape} vs {concat_list[0].shape}")
-
-        values = [t.value for t in concat_list]
-        new_value = np.concatenate(values, axis=axis)
-
+        full_shape = list(concat_list[0].shape)
+        full_shape[axis] = sum(obj.shape[axis] for obj in concat_list)
+        full_shape = tuple(full_shape)
+        new_value = np.zeros(shape=full_shape)
+        
         new_local_gradients = []
         new_require_grad = False
         start = 0
-        for t in concat_list:
-            if t.require_grad:
-                def grad_obj(grad, obj_val = t, axis=axis, start=start):
-                    slices = [slice(None)] * grad.ndim
-                    slices[axis] = slice(start, start + obj_val.shape[axis])
-                    new_grad = grad[tuple(slices)]
-                    return Matrix._broadcast_gradient(new_grad, obj_val.shape)
+        for i in range(len(concat_list)):
+            if (concat_list[i].ndim != ndims):
+                raise ValueError(f"All tensors must have same ndim: {ndims} vs {concat_list[i].ndim}")
+            for ax in range(ndims):
+                if ax != axis and concat_list[i].shape[ax] != concat_list[0].shape[ax]:
+                    raise ValueError(f"Incompatible shapes: {concat_list[i].shape} vs {concat_list[0].shape}")
                 
-                new_local_gradients.append((t, grad_obj, 'concat'))
+            obj_val = concat_list[i].value
+
+            end = start + concat_list[i].shape[axis]
+            slices = [slice(None) for _ in range(ndims)]
+            slices[axis] = slice(start, end, None)
+            tuple_slices = tuple(slices)
+
+            new_value[tuple_slices] = obj_val
+
+            if (concat_list[i].require_grad):
+                def grad_obj(grad: ndarray, obj_val: ndarray = obj_val, tuple_slices: Tuple[int] = tuple_slices) -> ndarray:
+                    """
+                    Concat element gradient. It is just corresponding slice from big gradient.
+                    Args:
+                        grad (ndarray): Input gradient df / d(stack(x))
+                        obj_val (ndarray, optional): Object value - x[i]. Defaults to obj_val.
+                        tuple_slices (Tuple[int], optional): Slice for object of big Matrix. Defaults to tuple_slices.
+
+                    Returns:
+                        out_grad (ndarray): Object gradient
+                    """
+                    new_grad = grad[tuple_slices]
+                    return new_grad.copy()
+                
+                new_local_gradients.append((concat_list[i], grad_obj, 'concat'))
                 new_require_grad = True
-            start += t.shape[axis]
+            start = end
 
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
     @classmethod
-    def sin(cls, obj):
+    def sin(cls, obj: 'Matrix') -> 'Matrix':
+        """
+        Element wise sinus Matrix
+        Args:
+            obj (Matrix): Input Matrix
+
+        Returns:
+            out (Matrix): Sinus of input Matrix
+        """
         obj_val = obj.value
         new_value = np.sin(obj_val)
         new_local_gradients = []
         new_require_grad = obj.require_grad
 
         if obj.require_grad:
-            def grad_obj(grad, obj_val=obj_val):
+            def grad_obj(grad: ndarray, obj_val: ndarray = obj_val) -> ndarray:
+                """
+                Object gradient function of sinus operation 
+                - d(f(sin(x))) / dx = df / d(sin(x)) * d(sin(x)) / dx = df / d(sin(x)) * cos(x) 
+                Args:
+                    grad (ndarray): Input gradient df / d(sin(x))
+                    obj_val (ndarray, optional): Object value - x. Defaults to obj_val.
+
+                Returns:
+                    out_grad (ndarray): Object gradient
+                """
                 new_grad = grad * np.cos(obj_val)
                 return Matrix._broadcast_gradient(new_grad, obj_val.shape)
             
@@ -397,14 +835,32 @@ class Matrix:
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
     @classmethod
-    def cos(cls, obj):
+    def cos(cls, obj: 'Matrix') -> 'Matrix':
+        """
+        Element wise cosinus Matrix
+        Args:
+            obj (Matrix): Input Matrix
+
+        Returns:
+            out (Matrix): Cosinus of input Matrix
+        """
         obj_val = obj.value
         new_value = np.cos(obj_val)
         new_local_gradients = []
         new_require_grad = obj.require_grad
 
         if obj.require_grad:
-            def grad_obj(grad, obj_val=obj_val):
+            def grad_obj(grad: ndarray, obj_val: ndarray = obj_val) -> ndarray:
+                """
+                Object gradient function of cosinus operation 
+                - d(f(cos(x))) / dx = df / d(cos(x)) * d(cos(x)) / dx = df / d(cos(x)) * -sin(x) 
+                Args:
+                    grad (ndarray): Input gradient df / d(cos(x))
+                    obj_val (ndarray, optional): Object value - x. Defaults to obj_val.
+
+                Returns:
+                    out_grad (ndarray): Object gradient
+                """
                 new_grad = -grad * np.sin(obj_val)
                 return Matrix._broadcast_gradient(new_grad, obj_val.shape)
             
@@ -413,14 +869,32 @@ class Matrix:
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
     @classmethod
-    def exp(cls, obj):
+    def exp(cls, obj: 'Matrix') -> 'Matrix':
+        """
+        Element wise exponent Matrix
+        Args:
+            obj (Matrix): Input Matrix
+
+        Returns:
+            out (Matrix): Exponent of input Matrix
+        """
         obj_val = obj.value
         new_value = np.exp(obj_val)
         new_local_gradients = []
         new_require_grad = obj.require_grad
 
         if obj.require_grad:
-            def grad_obj(grad, obj_val=obj_val):
+            def grad_obj(grad: ndarray, obj_val: ndarray = obj_val) -> ndarray:
+                """
+                Object gradient function of exponent operation 
+                - d(f(exp(x))) / dx = df / d(exp(x)) * d(exp(x)) / dx = df / d(exp(x)) * exp(x) 
+                Args:
+                    grad (ndarray): Input gradient df / d(exp(x))
+                    obj_val (ndarray, optional): Object value - x. Defaults to obj_val.
+
+                Returns:
+                    out_grad (ndarray): Object gradient
+                """
                 new_grad = grad * np.exp(obj_val)
                 return Matrix._broadcast_gradient(new_grad, obj_val.shape)
             
@@ -429,14 +903,32 @@ class Matrix:
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
     @classmethod
-    def log(cls, obj):
+    def log(cls, obj: 'Matrix') -> 'Matrix':
+        """
+        Element wise logarithm Matrix
+        Args:
+            obj (Matrix): Input Matrix
+
+        Returns:
+            out (Matrix): Logarithm of input Matrix
+        """
         obj_val = obj.value
         new_value = np.log(obj_val)
         new_local_gradients = []
         new_require_grad = obj.require_grad
 
         if obj.require_grad:
-            def grad_obj(grad, obj_val=obj_val):
+            def grad_obj(grad: ndarray, obj_val: ndarray = obj_val) -> ndarray:
+                """
+                Object gradient function of logarithm operation 
+                - d(f(log(x))) / dx = df / d(log(x)) * d(log(x)) / dx = df / d(log(x)) * 1 / x
+                Args:
+                    grad (ndarray): Input gradient df / d(log(x))
+                    obj_val (ndarray, optional): Object value - x. Defaults to obj_val.
+
+                Returns:
+                    out_grad (ndarray): Object gradient
+                """
                 new_grad = grad / obj_val
                 return Matrix._broadcast_gradient(new_grad, obj_val.shape)
             
@@ -445,14 +937,32 @@ class Matrix:
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
     @classmethod
-    def sqrt(cls, obj):
+    def sqrt(cls, obj: 'Matrix') -> 'Matrix':
+        """
+        Element wise square root Matrix
+        Args:
+            obj (Matrix): Input Matrix
+
+        Returns:
+            out (Matrix): Square root of input Matrix
+        """
         obj_val = obj.value
         new_value = np.sqrt(obj.value)
         new_local_gradients = []
         new_require_grad = obj.require_grad
 
         if obj.require_grad:
-            def grad_obj(grad, obj_val=obj_val):
+            def grad_obj(grad: ndarray, obj_val: ndarray = obj_val) -> ndarray:
+                """
+                Object gradient function of sqrt operation 
+                - d(f(sqrt(x))) / dx = df / d(sqrt(x)) * d(sqrt(x)) / dx = df / d(sqrt(x)) * 1 / (2 * sqrt(x))
+                Args:
+                    grad (ndarray): Input gradient df / d(sqrt(x))
+                    obj_val (ndarray, optional): Object value - x. Defaults to obj_val.
+
+                Returns:
+                    out_grad (ndarray): Object gradient
+                """
                 new_grad = grad / (2 * np.sqrt(obj_val) + EPS)
                 return Matrix._broadcast_gradient(new_grad, obj_val.shape)
             
@@ -460,7 +970,17 @@ class Matrix:
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
     @classmethod
-    def sum(cls, obj, axis=None, keepdims=False):
+    def sum(cls, obj: 'Matrix', axis: int = None, keepdims: bool = False) -> 'Matrix':
+        """
+        Sum of elements (may be along axis)
+        Args:
+            obj (Matrix): Matrix to sum
+            axis (int, optional): Axis to sum elements. Defaults to None.
+            keepdims (bool, optional): Keep dimension after calculating. Defaults to False.
+
+        Returns:
+            out (Matrix): Matrix with sum
+        """
         obj_val = obj.value
         new_value = np.sum(obj_val, axis=axis, keepdims=keepdims)
         new_local_gradients = []
@@ -487,7 +1007,17 @@ class Matrix:
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
     @classmethod
-    def mean(cls, obj, axis=None, keepdims=False):
+    def mean(cls, obj: 'Matrix', axis: int = None, keepdims: bool = False) -> 'Matrix':
+        """
+        Mean of elements (may be along axis)
+        Args:
+            obj (Matrix): Matrix to calculate mean
+            axis (int, optional): Axis to calculate mean elements. Defaults to None.
+            keepdims (bool, optional): Keep dimension after calculating. Defaults to False.
+
+        Returns:
+            out (Matrix): Matrix with mean
+        """
         if axis is not None:
             n_elements = obj.shape[axis]
         else:
@@ -495,7 +1025,17 @@ class Matrix:
         return Matrix.sum(obj, axis=axis, keepdims=keepdims) / n_elements
 
     @classmethod
-    def std(cls, obj, axis=None, keepdims=False):
+    def std(cls, obj: 'Matrix', axis: int = None, keepdims: bool = False) -> 'Matrix':
+        """
+        Standart variation of elements (may be along axis)
+        Args:
+            obj (Matrix): Matrix to calculate standart variation
+            axis (int, optional): Axis to calculate standart variation elements. Defaults to None.
+            keepdims (bool, optional): Keep dimension after calculating. Defaults to False.
+
+        Returns:
+            out (Matrix): Matrix with standart variation
+        """
         # Всегда используем keepdims=True для промежуточных операций
         mean = Matrix.mean(obj, axis=axis, keepdims=True)
         sub = obj - mean
@@ -514,7 +1054,17 @@ class Matrix:
         return std
 
     @classmethod
-    def take_along_axis(cls, obj, idx, axis=-1):
+    def take_along_axis(cls, obj: 'Matrix', idx: Union['Matrix', ndarray], axis: int = -1) -> 'Matrix':
+        """
+        Take elements from Matrix by indexes along axis
+        Args:
+            obj (Matrix): Matrix take elements from.
+            idx (Union[Matrix, ndarray]): Indexes of elements to take.
+            axis (int, optional): Axis along which take indexes. Defaults to -1.
+
+        Returns:
+            out (Matrix): Elements of Matrix by indexes
+        """
         obj_val = obj.value
         idx_val = idx.value.astype(int) if isinstance(idx, Matrix) else np.array(idx).astype(int)
         
@@ -538,15 +1088,44 @@ class Matrix:
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
     @classmethod
-    def argmax(cls, obj, axis = None, keepdims = False):
+    def argmax(cls, obj: 'Matrix', axis: int = None, keepdims: bool = False) -> 'Matrix':
+        """
+        Indexes of maximum element in Matrix (not gradient function).
+        Args:
+            obj (Matrix): Matrix to find argmax from
+            axis (int, optional): Axis for argmax. Defaults to None.
+            keepdims (bool, optional): Keep dimension after calculating. Defaults to False.
+
+        Returns:
+            out (Matrix): Matrix of indexes of maximum element.
+        """
         return Matrix(np.argmax(obj.value, axis=axis, keepdims=keepdims), require_grad=False)
     
     @classmethod
-    def argmin(cls, obj, axis = None, keepdims = False):
+    def argmin(cls, obj: 'Matrix', axis: int = None, keepdims: bool = False) -> 'Matrix':
+        """
+        Indexes of minimum element in Matrix (not gradient function).
+        Args:
+            obj (Matrix): Matrix to find argmin from
+            axis (int, optional): Axis for argmin. Defaults to None.
+            keepdims (bool, optional): Keep dimension after calculating. Defaults to False.
+
+        Returns:
+            out (Matrix): Matrix of indexes of minimum element.
+        """
         return Matrix(np.argmin(obj.value, axis=axis, keepdims=keepdims), require_grad=False)
 
     @classmethod
-    def max(cls, obj, axis = None):
+    def max(cls, obj: 'Matrix', axis: int = None) -> 'Matrix':
+        """
+        Maximum element of Matrix (may be along axis)
+        Args:
+            obj (Matrix): Matrix to take maximum from
+            axis (int, optional): Axis to take maximun along. Defaults to None.
+
+        Returns:
+            out (Matrix): Maximum of Matrix
+        """
         raw_idx = Matrix.argmax(obj, axis=axis)
         if axis is None:
             idx = np.unravel_index(int(raw_idx.value), obj.value.shape)
@@ -556,6 +1135,15 @@ class Matrix:
     
     @classmethod
     def min(cls, obj, axis = None):
+        """
+        Minimum element of Matrix (may be along axis)
+        Args:
+            obj (Matrix): Matrix to take minimum from
+            axis (int, optional): Axis to take minimum along. Defaults to None.
+
+        Returns:
+            out (Matrix): Minimum of Matrix
+        """
         raw_idx = Matrix.argmin(obj, axis=axis)
         if axis is None:
             idx = np.unravel_index(int(raw_idx.value), obj.value.shape)
@@ -564,7 +1152,15 @@ class Matrix:
             return Matrix.take_along_axis(obj, raw_idx, axis)
 
     @classmethod
-    def sigmoid(cls, obj):
+    def sigmoid(cls, obj: 'Matrix') -> 'Matrix':
+        """
+        Element wise sigmoid function (sigmoid = 1 / (1 + e^x)) for Matrix
+        Args:
+            obj (Matrix): Matrix to calculate sigmoid
+
+        Returns:
+            out (Matrix): Sigmoided Matrix
+        """
         obj_val = obj.value
         new_value = 1 / (1 + np.exp(-1 * obj.value))
         new_local_gradients = []
@@ -579,7 +1175,19 @@ class Matrix:
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
     @classmethod
-    def sign(cls, obj):
+    def sign(cls, obj: 'Matrix') -> 'Matrix':
+        """
+        Element wise sign function 
+        - f(x) = 1, x > 0;
+        - f(x) = -1, x < 0;
+        - f(0) = 0; \n 
+        for Matrix
+        Args:
+            obj (Matrix): Matrix to calculate sign
+
+        Returns:
+            out (Matrix): Signed Matrix
+        """
         obj_val = obj.value
         new_value = np.sign(obj_val)
         new_local_gradients = []
@@ -595,7 +1203,18 @@ class Matrix:
         return Matrix(new_value, require_grad=new_require_grad)
 
     @classmethod
-    def relu(cls, obj):
+    def relu(cls, obj: 'Matrix') -> 'Matrix':
+        """
+        Element wise ReLU function 
+        - f(x) = x, x >= 0;
+        - f(x) = 0, x < 0; \n 
+        for Matrix
+        Args:
+            obj (Matrix): Matrix to calculate ReLU
+
+        Returns:
+            out (Matrix): ReLU Matrix
+        """
         obj_val = obj.value
         zeros = np.zeros(obj.shape)
         new_value = np.maximum(zeros, obj_val)
@@ -612,7 +1231,19 @@ class Matrix:
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
     @classmethod
-    def lrelu(cls, obj, alpha):
+    def lrelu(cls, obj: 'Matrix', alpha: float) -> 'Matrix':
+        """
+        Element wise Leaky ReLU function 
+        - f(x) = x, x >= 0;
+        - f(x) = alpha * x, x < 0; \n 
+        for Matrix
+        Args:
+            obj (Matrix): Matrix to calculate ReLU
+            alpha (float): Leaky ReLU coefficient
+
+        Returns:
+            out (Matrix): Leaky ReLU Matrix
+        """
         obj_val = obj.value
         new_value = np.maximum(alpha * obj_val, obj_val)
         new_local_gradients = []
@@ -630,7 +1261,16 @@ class Matrix:
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
     @classmethod
-    def tanh(cls, obj):
+    def tanh(cls, obj: 'Matrix') -> 'Matrix':
+        """
+        Element wise hyperbolic tangent function:
+            f(x) = tanh(x) = (exp(x) - exp(-x)) / (exp(x) + exp(-x))
+        Args:
+            obj (Matrix): Matrix to calculate tanh
+
+        Returns:
+            out (Matrix): Tanh Matrix
+        """
         obj_val = obj.value
         new_value = np.tanh(obj_val)
         new_local_gradients = []
@@ -646,7 +1286,17 @@ class Matrix:
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
     @classmethod
-    def softmax(cls, obj, axis=-1):
+    def softmax(cls, obj: 'Matrix', axis: int = -1) -> 'Matrix':
+        """
+        Softmax function of Matrix, transforming logits to probas:
+            f(x) = softmax(x) = exp(x) / sum(exp(x))
+        Args:
+            obj (Matrix): Matrix of logits
+            axis (int, optional): Axis of softmax. Defaults to -1.
+
+        Returns:
+            out (Matrix): Probas for classes, based on logits
+        """
         obj_val = obj.value
         new_value = np.exp(obj_val) / np.sum(np.exp(obj_val), axis=axis, keepdims=True)
         new_local_gradients = []
@@ -663,7 +1313,17 @@ class Matrix:
         return Matrix(new_value, new_local_gradients, new_require_grad)
     
     @classmethod
-    def safe_softmax(cls, obj, axis=-1):
+    def safe_softmax(cls, obj: 'Matrix', axis: int = -1) -> 'Matrix':
+        """
+        Numerically stable softmax function of Matrix, transforming logits to probas:
+            f(x) = softmax(x) = exp(x) / sum(exp(x))
+        Args:
+            obj (Matrix): Matrix of logits
+            axis (int, optional): Axis of softmax. Defaults to -1.
+
+        Returns:
+            out (Matrix): Probas for classes, based on logits
+        """
         sub = Matrix(np.max(obj.value, axis=axis, keepdims=True))
         return Matrix.softmax(obj - sub, axis=axis)
 
@@ -716,52 +1376,47 @@ class Matrix:
             )
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
-    def backward(self, verbose=False):
-        # --- Шаг 1: обойти граф, посчитать pending ---
-        id_to_obj = {}
-        pending = defaultdict(int)
-        visited = set()
+    def backward(self, verbose: bool = False) -> None:
+        """
+        Calculate gradients for all Matrixes in graph that require gradient and write it in Matrix.grad_ using Kahn topology sort algorithm
+        Args:
+            verbose (bool, optional): Verbose all gradient operations. Defaults to False.
+        """
+         # --- Step 1: Calculate number of paths to nodes (Iterative DFS) ---
+        dependencies = defaultdict(int)    # Number of dependencies of Matrix node
+        visited = {self}
         stack = [self]
+
         while stack:
-            node = stack.pop()
-            if id(node) in visited:
-                continue
-            visited.add(id(node))
-            id_to_obj[id(node)] = node
-            for parent, _, _ in node.local_gradients_:
-                pending[id(parent)] += 1
-                if id(parent) not in visited:
+            current = stack.pop()
+            for parent, _, _ in current.local_gradients_:
+                dependencies[parent] += 1
+                if parent not in visited:
+                    visited.add(parent)
                     stack.append(parent)
 
-        # --- Шаг 2: инициализация ---
-        grads = {id(self): np.ones_like(self.value)}
+        # --- Step 2: Compute grads using number of paths ---
         self.grad_ = np.ones_like(self.value)
-        ready = [self]
+        stack = [self]
 
-        # --- Шаг 3: топологический обход ---
-        while ready:
-            node = ready.pop()
-            current_grad = grads[id(node)]
+        while stack:
+            current = stack.pop()
+            current_grad = current.grad_
 
-            for parent, grad_fn, operation in node.local_gradients_:
+            for parent, grad_fn, operation in current.local_gradients_:
                 if verbose:
-                    print(f"Calculate {operation} gradient for {parent} from {node}")
+                    print(f"Calculate {operation} gradient for {parent} from {current}")
 
-                pg = grad_fn(current_grad)
-                pid = id(parent)
-
-                if pid in grads:
-                    grads[pid] = grads[pid] + pg
+                parent_grad = grad_fn(current_grad)
+                if parent.grad_ is None:
+                    parent.grad_ = parent_grad
                 else:
-                    grads[pid] = pg
+                    parent.grad_ = parent.grad_ + parent_grad
 
-                pending[pid] -= 1
-                if pending[pid] == 0:
-                    if parent.grad_ is None:
-                        parent.grad_ = grads[pid]
-                    else:
-                        parent.grad_ = parent.grad_ + grads[pid]
-                    ready.append(parent)
+                dependencies[parent] -= 1
+                # Add only when all dependencies are processed
+                if dependencies[parent] == 0:
+                    stack.append(parent)
         return
 
     def __getitem__(self, idx):
@@ -788,6 +1443,12 @@ class Matrix:
         else:
             self.value[key] = np.array(item)
         return
+
+    def __hash__(self):
+        return id(self)
+
+    def __eq__(self, other):
+        return self is other
 
     def __repr__(self):
         return f"{self.value}"
