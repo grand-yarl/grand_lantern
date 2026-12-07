@@ -2,7 +2,7 @@ import math
 from copy import copy, deepcopy
 from collections import defaultdict
 from typing import Union, List, Tuple, Callable
-from grandlantern.backend import np
+from grandlantern.backend import np, cupyx, is_gpu_array
 from numpy import ndarray
 
 
@@ -970,12 +970,12 @@ class Matrix:
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
     @classmethod
-    def sum(cls, obj: 'Matrix', axis: int = None, keepdims: bool = False) -> 'Matrix':
+    def sum(cls, obj: 'Matrix', axis: Union[int, Tuple[int]] = None, keepdims: bool = False) -> 'Matrix':
         """
         Sum of elements (may be along axis)
         Args:
             obj (Matrix): Matrix to sum
-            axis (int, optional): Axis to sum elements. Defaults to None.
+            axis (Union[int, Tuple[int]], optional): Axis to sum elements. Defaults to None.
             keepdims (bool, optional): Keep dimension after calculating. Defaults to False.
 
         Returns:
@@ -987,42 +987,56 @@ class Matrix:
         new_require_grad = obj.require_grad
 
         if obj.require_grad:
-            if keepdims:
-                def grad_obj(grad, obj_val=obj_val):
-                    return Matrix._broadcast_gradient(grad, obj_val.shape)
-                
-            else:
-                def grad_obj(grad, obj_val=obj_val, axis=axis):
-                    if axis is None:
-                        return  grad * np.ones_like(obj_val)
-                    else:
-                        if isinstance(axis, int):
-                            axis = (axis,)
-                        for ax in sorted(axis):
-                            grad = np.expand_dims(grad, axis=ax)
-                        return np.broadcast_to(grad, obj_val.shape)
+            def grad_obj(grad: ndarray, obj_val: ndarray = obj_val, axes: Union[int, Tuple[int]] = axis, keepdims: bool = keepdims) -> ndarray:
+                """
+                Object gradient function of sum operation (it is previous input gradient of object shape)
+                Args:
+                    grad (ndarray): Input gradient df / d(sum(x))
+                    obj_val (ndarray, optional): Object value - x. Defaults to obj_val.
+                    axes (Union[int, Tuple[int]], optional): Axis to sum elements. Defaults to axis.
+                    keepdims (bool, optional): Keep dimension after calculating. Defaults to keepdims.
+
+                Returns:
+                    out_grad (ndarray): Object gradient
+                """
+                # Expand dimensions only if there was a dimension shrinkage
+                if not keepdims:
+                    if axes is None:
+                        axes = tuple([i for i in range(obj_val.ndim)])
+                    elif isinstance(axes, int):
+                        axes = (axes,)
+                    axes = tuple(map(lambda axis: axis + obj_val.ndim if axis < 0 else axis, axes))
+                    for ax in sorted(axes):
+                        grad = np.expand_dims(grad, axis=ax)
+                return np.broadcast_to(grad, obj_val.shape)
                     
             new_local_gradients.append((obj, grad_obj, 'sum'))
 
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
     @classmethod
-    def mean(cls, obj: 'Matrix', axis: int = None, keepdims: bool = False) -> 'Matrix':
+    def mean(cls, obj: 'Matrix', axis: Union[int, Tuple[int]] = None, keepdims: bool = False) -> 'Matrix':
         """
         Mean of elements (may be along axis)
         Args:
             obj (Matrix): Matrix to calculate mean
-            axis (int, optional): Axis to calculate mean elements. Defaults to None.
+            axis (Union[int, Tuple[int]], optional): Axis to calculate mean elements. Defaults to None.
             keepdims (bool, optional): Keep dimension after calculating. Defaults to False.
 
         Returns:
             out (Matrix): Matrix with mean
         """
-        if axis is not None:
-            n_elements = obj.shape[axis]
-        else:
-            n_elements = math.prod(obj.shape)
-        return Matrix.sum(obj, axis=axis, keepdims=keepdims) / n_elements
+        obj_val = obj.value
+        if axis is None:
+            axes = tuple([i for i in range(obj_val.ndim)])
+        elif isinstance(axis, int):
+            axes = (axis,)
+        axes = tuple(map(lambda axis: axis + obj_val.ndim if axis < 0 else axis, axes))
+        
+        n_elements = 1
+        for ax in axes:
+            n_elements *= obj.shape[ax]
+        return Matrix.sum(obj, axis=axes, keepdims=keepdims) / n_elements
 
     @classmethod
     def std(cls, obj: 'Matrix', axis: int = None, keepdims: bool = False) -> 'Matrix':
@@ -1078,7 +1092,18 @@ class Matrix:
         new_require_grad = obj.require_grad
 
         if obj.require_grad:
-            def grad_obj(grad, obj_val = obj_val, idx_val = idx_val, axis=axis):
+            def grad_obj(grad: ndarray, obj_val: ndarray = obj_val, idx_val: ndarray = idx_val, axis: int = axis) -> ndarray:
+                """
+                Object gradient function of take_along_axis operation (it is previous input gradient putted at picked up indexes)
+                Args:
+                    grad (ndarray): Input gradient df / d(take_along_axis(x))
+                    obj_val (ndarray, optional): Object value - x. Defaults to obj_val.
+                    idx_val (ndarray, optional): Picked indexes. Defaults to idx_val.
+                    axis (int, optional): Axis along which take indexes. Defaults to axis.
+
+                Returns:
+                    out_grad (ndarray): Object gradient
+                """
                 new_grad = np.zeros(shape=obj_val.shape)
                 grad_exp = np.expand_dims(grad, axis)
                 np.put_along_axis(new_grad, idx_val, grad_exp, axis=axis)
@@ -1134,7 +1159,7 @@ class Matrix:
             return Matrix.take_along_axis(obj, raw_idx, axis)
     
     @classmethod
-    def min(cls, obj, axis = None):
+    def min(cls, obj: 'Matrix', axis: int = None) -> 'Matrix':
         """
         Minimum element of Matrix (may be along axis)
         Args:
@@ -1167,7 +1192,19 @@ class Matrix:
         new_require_grad = obj.require_grad
 
         if obj.require_grad:
-            def grad_obj(grad, obj_val = obj_val, new_val=new_value):
+            def grad_obj(grad: ndarray, obj_val: ndarray = obj_val, new_val: ndarray = new_value) -> ndarray:
+                """
+                Object gradient function for sigmoid operation
+                 - d(f(sigmoid(x))) / dx = df / d(sigmoid(x)) * d(sigmoid(x)) / dx = df / d(sigmoid(x)) * sigmoid(x) * (1 - sigmoid(x))
+
+                Args:
+                    grad (ndarray): Input gradient df / d(sigmoid(x))
+                    obj_val (ndarray, optional): Object value - x. Defaults to obj_val.
+                    new_val (ndarray, optional): Sigmoid value - sigmoid(x). Defaults to new_val.
+    
+                Returns:
+                    out_grad (ndarray): Object gradient
+                """
                 new_grad = grad * new_val * (1 - new_val)
                 return Matrix._broadcast_gradient(new_grad, obj_val.shape)
             
@@ -1194,7 +1231,16 @@ class Matrix:
         new_require_grad = obj.require_grad
 
         if obj.require_grad:
-            def grad_obj(grad, obj_val = obj_val):
+            def grad_obj(grad: ndarray, obj_val: ndarray = obj_val) -> ndarray:
+                """
+                Object gradient function for sign operation (just zeros of object shape)
+                Args:
+                    grad (ndarray): Input gradient df / d(sign(x))
+                    obj_val (ndarray, optional): Object value - x. Defaults to obj_val.
+
+                Returns:
+                    out_grad (ndarray): Object gradient
+                """
                 new_grad = np.zeros((obj_val.shape))
                 return new_grad
             
@@ -1222,7 +1268,19 @@ class Matrix:
         new_require_grad = obj.require_grad
 
         if obj.require_grad:
-            def grad_obj(grad, obj_val = obj_val, new_val=new_value):
+            def grad_obj(grad: ndarray, obj_val: ndarray = obj_val, new_val: ndarray = new_value) -> ndarray:
+                """
+                Object gradient function for relu operation
+                 - d(f(relu(x))) / dx = df / d(relu(x)) * d(relu(x)) / dx = df / d(relu(x)) * sign(relu(x))
+
+                Args:
+                    grad (ndarray): Input gradient df / d(relu(x))
+                    obj_val (ndarray, optional): Object value - x. Defaults to obj_val.
+                    new_val (ndarray, optional): ReLU value - relu(x). Defaults to new_val.
+    
+                Returns:
+                    out_grad (ndarray): Object gradient
+                """
                 new_grad = grad * np.sign(new_val)
                 return Matrix._broadcast_gradient(new_grad, obj_val.shape)
             
@@ -1250,9 +1308,25 @@ class Matrix:
         new_require_grad = obj.require_grad
 
         if obj.require_grad:
-            def grad_obj(grad, obj_val = obj_val, new_val=new_value):
-                sign = np.sign(new_val)
-                sign[sign == 0] = alpha
+            def grad_obj(grad: ndarray, obj_val: ndarray = obj_val, alpha: float = alpha) -> ndarray:
+                """
+                Object gradient function for leaky relu operation
+                 - d(f(lrelu(x))) / dx = df / d(lrelu(x)) * d(lrelu(x)) / dx = df / d(lrelu(x)) * grad_func(x) \n
+                where \n
+                - grad_func(x) = 1, x > 0;
+                - grad_func(x) = 0, x = 0;
+                - grad_func(x) = alpha, x < 0;
+
+                Args:
+                    grad (ndarray): Input gradient df / d(lrelu(x))
+                    obj_val (ndarray, optional): Object value - x. Defaults to obj_val.
+                    alpha (float, optional): Leaky ReLU coefficient. Defaults to alpha.
+    
+                Returns:
+                    out_grad (ndarray): Object gradient
+                """
+                sign = np.sign(obj_val)
+                sign[sign < 0] = alpha
                 new_grad = grad * sign
                 return Matrix._broadcast_gradient(new_grad, obj_val.shape)
             
@@ -1277,7 +1351,19 @@ class Matrix:
         new_require_grad = obj.require_grad
 
         if obj.require_grad:
-            def grad_obj(grad, obj_val = obj_val, new_val=new_value):
+            def grad_obj(grad: ndarray, obj_val: ndarray = obj_val, new_val: ndarray = new_value) -> ndarray:
+                """
+                Object gradient function for hyperbolic tangent operation
+                 - d(f(tanh(x))) / dx = df / d(tanh(x)) * d(tanh(x)) / dx = df / d(tanh(x)) * (1 + tanh(x)) * (1 - tanh(x))
+
+                Args:
+                    grad (ndarray): Input gradient df / d(tanh(x))
+                    obj_val (ndarray, optional): Object value - x. Defaults to obj_val.
+                    new_val (ndarray, optional): Hyperbolic tangent value - tanh(x). Defaults to new_val.
+    
+                Returns:
+                    out_grad (ndarray): Object gradient
+                """
                 new_grad = grad * (1 + new_val) * (1 - new_val)
                 return Matrix._broadcast_gradient(new_grad, obj_val.shape)
             
@@ -1303,7 +1389,22 @@ class Matrix:
         new_require_grad = obj.require_grad
 
         if obj.require_grad:
-            def grad_obj(grad, obj_val = obj_val, new_val=new_value, axis=axis):
+            def grad_obj(grad: ndarray, obj_val: ndarray = obj_val, new_val: ndarray = new_value, axis: int = axis) -> ndarray:
+                """
+                Object gradient function for softmax operation
+                 - d(f(softmax(x))) / dx = df / d(softmax(x)) * d(softmax(x)) / dx = softmax(x) * (df / d(softmax(x)) - S)
+                where \n
+                - S = sum(df / d(softmax(x)) * softmax(x))
+
+                Args:
+                    grad (ndarray): Input gradient df / d(softmax(x))
+                    obj_val (ndarray, optional): Object value - x. Defaults to obj_val.
+                    new_val (ndarray, optional): Hyperbolic tangent value - softmax(x). Defaults to new_val.
+                    axis (int, optional): Axis of softmax. Defaults to axis.
+    
+                Returns:
+                    out_grad (ndarray): Object gradient
+                """
                 sum_grad_y = np.sum(grad * new_val, axis=axis, keepdims=True)
                 new_grad = new_val * (grad - sum_grad_y)
                 return Matrix._broadcast_gradient(new_grad, obj_val.shape)
@@ -1328,52 +1429,98 @@ class Matrix:
         return Matrix.softmax(obj - sub, axis=axis)
 
     @classmethod
-    def conv2d(cls, matrix, kernel, dilation):
+    def window_view(cls, obj: 'Matrix', window_size: Union[Tuple[int], List[int]], stride: Union[Tuple[int], List[int]] = None, dilation: Union[Tuple[int], List[int]] = None) -> 'Matrix':
+        """
+        Create a window view (Batch, Channels, *Output, *Kernel) of Matrix (Batch, Channels, *Input) with stated window size (Kernel), stride (Stride) and dilation (Dilation), where \n
+        - Output[i] = (Input[i] - Dilation[i] * (Kernel[i] - 1) - 1) / Stride[i] + 1 for i in window_ndim.
+        Args:
+            obj (Matrix): Matrix to take window view from (Batch, Channels, *Input)
+            window_size (Union[Tuple[int], List[int]]): Window size for creating view (Kernel)
+            stride (Union[Tuple[int], List[int]], optional): Number of steps between windows (Stride). Defaults to None.
+            dilation (Union[Tuple[int], List[int]], optional): Number of steps between objects inside window (Dilation). Defaults to None.
 
-        def convolution(matrix, kernel, dilation):
-            x_steps = (matrix.shape[2] - kernel.shape[2] + 1) // dilation[0]
-            y_steps = (matrix.shape[3] - kernel.shape[3] + 1) // dilation[1]
-            conv = np.zeros((matrix.shape[0], kernel.shape[1], x_steps, y_steps))
-            for i in range(x_steps):
-                for j in range(y_steps):
-                    for c in range(kernel.shape[1]):
-                        x_slice = slice(i * dilation[0], i * dilation[0] + kernel.shape[2])
-                        y_slice = slice(j * dilation[1], j * dilation[1] + kernel.shape[3])
-                        conv[:, c, i, j] = np.sum(matrix[:, :, x_slice, y_slice] * kernel[:, c, :, :])
-            return conv
+        Raises:
+            ValueError: Window size and stride must be compatible shape
+            ValueError: Window size and dilation must be compatible shape
+        
+        Returns:
+            out (Matrix): Window view of Matrix (Batch, Channels, *Output, *Kernel)
+        """
+        obj_val = obj.value
 
-        def grad_dilate(grad, dilation):
-            new_grad = np.zeros(
-                (grad.shape[0], grad.shape[1], dilation[0] * grad.shape[2], dilation[1] * grad.shape[3]))
-            new_grad[:, :, ::dilation[0], ::dilation[1]] = grad
-            return new_grad
+        window_ndim = len(window_size)
+        if stride is None:
+            stride = (1,) * window_ndim
+        stride = tuple(stride)
 
-        def grad_pad(grad, matrix):
-            pad_x = matrix.shape[2] - grad.shape[2]
-            pad_y = matrix.shape[3] - grad.shape[3]
-            return np.pad(grad, ((0, 0), (0, 0), (pad_x, pad_x), (pad_y, pad_y)))
+        if dilation is None:
+            dilation = (1,) * window_ndim
+        dilation = tuple(dilation)
 
-        new_value = convolution(matrix.value, kernel.value, dilation)
+        if (len(stride) != window_ndim):
+            raise ValueError(f"Uncompatible stride dimensions with window_size: {len(stride)} vs {window_ndim}")
+        if (len(dilation) != window_ndim):
+            raise ValueError(f"Uncompatible dilation dimensions with window_size: {len(dilation)} vs {window_ndim}")
+
+        batch, channels = obj.shape[0], obj.shape[1]
+        input_shape = tuple(obj.shape[2:])
+        window_shape = tuple(window_size)
+        out_shape = tuple((input_shape[i] - dilation[i] * (window_shape[i] - 1) - 1) // stride[i] + 1 for i in range(window_ndim))
+
+        # --- Forward: as_strided + copy (for safety) ---
+        s = obj_val.strides
+        new_shape = (batch, channels) + out_shape + window_shape
+        win_strides = (s[0], s[1]) + \
+                    tuple(s[2 + i] * stride[i] for i in range(window_ndim)) + \
+                    tuple(s[2 + i] * dilation[i] for i in range(window_ndim))
+        view = np.lib.stride_tricks.as_strided(obj_val, shape=new_shape, strides=win_strides)
+        new_value = np.ascontiguousarray(view, dtype=obj_val.dtype)
+
         new_local_gradients = []
-        new_require_grad = matrix.require_grad or kernel.require_grad
+        new_require_grad = obj.require_grad
 
-        if matrix.require_grad:
-            new_local_gradients.append(
-                (matrix, lambda x: convolution(
-                    grad_pad(grad_dilate(x, dilation), matrix),
-                    kernel.value[:, :, ::-1, ::-1].reshape(kernel.shape[1], kernel.shape[0], kernel.shape[2],
-                                                           kernel.shape[3]),
-                    dilation=(1, 1))[:, :, ::-1, ::-1],
-                 'conv2d')
-            )
-        if kernel.require_grad:
-            new_local_gradients.append(
-                (kernel, lambda x: convolution(
-                    matrix.value.reshape(matrix.shape[1], matrix.shape[0], matrix.shape[2], matrix.shape[3]),
-                    grad_dilate(x[:, :, ::-1, ::-1], dilation),
-                    dilation=(1, 1)),
-                 'conv2d')
-            )
+        # --- Backward: calculate coordinates for scatter-add ---
+        if obj.require_grad:
+            target_ndim = 2 + 2 * window_ndim
+            # Original (_, _, x[i]) <-> (_, _, o[i], k[i]) Window View
+            # Coordinate grid (_, _, x[i]) = (_, _, o[i] * s[i] + k[i] * d[i])
+            grids = [
+                np.arange(batch).reshape((batch,) + (1,) * (target_ndim - 1)),
+                np.arange(channels).reshape((1, channels) + (1,) * (target_ndim - 2)),
+            ]
+            for i in range(window_ndim):
+                o_shape = [1] * target_ndim
+                o_shape[2 + i] = out_shape[i]
+                o_part = np.arange(out_shape[i]).reshape(o_shape) * stride[i]
+
+                k_shape = [1] * target_ndim
+                k_shape[2 + window_ndim + i] = window_shape[i]
+                k_part = np.arange(window_shape[i]).reshape(k_shape) * dilation[i]
+
+                grids.append(o_part + k_part)
+            full_coords = tuple(grids)
+
+            def grad_obj(grad: ndarray, obj_val: ndarray = obj_val, full_coords: tuple[ndarray] = full_coords) -> ndarray:
+                """
+                Object gradient function for window view operation (just add gradients at calculated coordinates)
+
+                Args:
+                    grad (ndarray): Input gradient df / d(window_view(x))
+                    obj_val (ndarray, optional): Object value - x. Defaults to obj_val.
+                    full_coords (ndarray, optional): Coordinates for backprop sum. Defaults to full_coords.
+    
+                Returns:
+                    out_grad (ndarray): Object gradient
+                """
+                new_grad = np.zeros_like(obj_val)
+                if is_gpu_array(grad):
+                    cupyx.scatter_add(new_grad, full_coords, grad)
+                else:
+                    np.add.at(new_grad, full_coords, grad)
+                return new_grad
+
+            new_local_gradients.append((obj, grad_obj, 'window_view'))
+
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
     def backward(self, verbose: bool = False) -> None:

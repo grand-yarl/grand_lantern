@@ -4,10 +4,12 @@ import numpy as _np_orig
 
 # --- 1. Проверка cupy один раз при импорте модуля ---
 _cupy = None
+_cupyx = None
 _GPU_AVAILABLE = False
 
 try:
     import cupy as _cupy
+    import cupyx as _cupyx
     if getattr(_cupy, '__file__', None) is None:
         raise ImportError("namespace package")
     if not hasattr(_cupy, 'ndarray'):
@@ -17,6 +19,7 @@ try:
     _GPU_AVAILABLE = True
 except Exception as _e:
     _cupy = None
+    _cupyx = None
     import warnings
     warnings.warn(f"CuPy unavailable ({type(_e).__name__}: {_e}). Using NumPy.", stacklevel=2)
 
@@ -65,6 +68,7 @@ class _Backend:
 # --- 3. Публичный интерфейс ---
 np = _Backend()
 GPU_AVAILABLE = _GPU_AVAILABLE
+cupyx = _cupyx
 
 
 def to_numpy(x):
@@ -74,3 +78,6 @@ def to_numpy(x):
     if hasattr(x, 'get'):
         return x.get()
     return x
+
+def is_gpu_array(x):
+    return _GPU_AVAILABLE and isinstance(x, _cupy.ndarray)
