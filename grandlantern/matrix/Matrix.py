@@ -1429,32 +1429,39 @@ class Matrix:
         return Matrix.softmax(obj - sub, axis=axis)
 
     @classmethod
-    def window_view(cls, obj: 'Matrix', window_size: Union[Tuple[int], List[int]], stride: Union[Tuple[int], List[int]] = None, dilation: Union[Tuple[int], List[int]] = None) -> 'Matrix':
+    def window_view(cls, obj: 'Matrix',
+                    window_size: Union[Tuple[int], List[int]],
+                    stride: Union[int, Tuple[int], List[int]] = None, 
+                    dilation: Union[int, Tuple[int], List[int]] = None) -> 'Matrix':
         """
-        Create a window view (Batch, Channels, *Output, *Kernel) of Matrix (Batch, Channels, *Input) with stated window size (Kernel), stride (Stride) and dilation (Dilation), where \n
+        Create a window view [Batch, Channels, *Output, *Kernel] of Matrix [Batch, Channels, *Input] with stated window size [*Kernel], stride [*Stride] and dilation [*Dilation], where \n
         - Output[i] = (Input[i] - Dilation[i] * (Kernel[i] - 1) - 1) / Stride[i] + 1 for i in window_ndim.
         Args:
-            obj (Matrix): Matrix to take window view from (Batch, Channels, *Input)
-            window_size (Union[Tuple[int], List[int]]): Window size for creating view (Kernel)
-            stride (Union[Tuple[int], List[int]], optional): Number of steps between windows (Stride). Defaults to None.
-            dilation (Union[Tuple[int], List[int]], optional): Number of steps between objects inside window (Dilation). Defaults to None.
+            obj (Matrix): Matrix to take window view from [Batch, Channels, *Input]
+            window_size (Union[Tuple[int], List[int]]): Window size for creating view [*Kernel]
+            stride (Union[int, Tuple[int], List[int]], optional): Number of steps between windows [*Stride]. Defaults to None.
+            dilation (Union[int, Tuple[int], List[int]], optional): Number of steps between objects inside window [*Dilation]. Defaults to None.
 
         Raises:
             ValueError: Window size and stride must be compatible shape
             ValueError: Window size and dilation must be compatible shape
         
         Returns:
-            out (Matrix): Window view of Matrix (Batch, Channels, *Output, *Kernel)
+            out (Matrix): Window view of Matrix [Batch, Channels, *Output, *Kernel]
         """
         obj_val = obj.value
 
         window_ndim = len(window_size)
         if stride is None:
             stride = (1,) * window_ndim
+        if isinstance(stride, int):
+            stride = (stride,) * window_ndim
         stride = tuple(stride)
 
         if dilation is None:
             dilation = (1,) * window_ndim
+        if isinstance(dilation, int):
+            dilation = (dilation,) * window_ndim
         dilation = tuple(dilation)
 
         if (len(stride) != window_ndim):
@@ -1520,6 +1527,262 @@ class Matrix:
                 return new_grad
 
             new_local_gradients.append((obj, grad_obj, 'window_view'))
+
+        return Matrix(new_value, new_local_gradients, new_require_grad)
+
+    @classmethod
+    def padding(cls, obj: 'Matrix',
+                pad_sizes: Union[int, Tuple[int], List[int]], 
+                channel_last: bool = False) -> 'Matrix':
+        """
+        Padding operation for matrix. Create zero field of pad_size around Matrix.
+        Args:
+            obj (Matrix): Object Matrix to make padding
+            pad_sizes (Union[int, Tuple[int], List[int]]): Padding sizes along axes (broadcast to last axes)
+            channel_last (bool, optional): Flag if channels axis of Matrix is last. Defaults to False.
+
+        Raises:
+            ValueError: Uncompatible pad_sizes dimensions with matrix
+
+        Returns:
+            out (Matrix): Padded Matrix
+        """
+        obj_val = obj.value
+        batches = obj.shape[0]
+        channels = obj.shape[1]
+        obj_shape = obj.shape[2:]
+        if channel_last:
+            obj_shape = obj.shape[1:-1]
+            channels = obj.shape[-1]
+        
+        if isinstance(pad_sizes, int):
+            pad_sizes = (pad_sizes,) * len(obj_shape)
+        if (len(pad_sizes) > len(obj_shape)):
+            raise ValueError(f"Uncompatible pad_sizes dimensions with matrix: {len(pad_sizes)} > {len(obj_shape)}")
+        if (len(pad_sizes) < len(obj_shape)):
+            pad_sizes = (0,) * (len(obj_shape) - len(pad_sizes)) + tuple(pad_sizes)
+        pad_sizes = tuple(pad_sizes)
+
+        # New Matrix shape compute
+        out_shape = tuple(src + 2 * pad for src, pad in zip(obj_shape, pad_sizes))
+        new_shape = (batches, channels) + out_shape
+        if channel_last:
+            new_shape = (batches,) + out_shape + (channels,)
+
+        # Creating slice to insert object values
+        slices = [slice(None)]
+        for src, pad in zip(obj_shape, pad_sizes):
+            slices.append(slice(pad, src + pad, None))
+        if channel_last:
+            slices.append(slice(None))
+        else:
+            slices.insert(1, slice(None))
+        slices = tuple(slices)
+
+        # Insert object
+        new_value = np.zeros(new_shape, dtype=obj_val.dtype)
+        new_value[slices] = obj_val
+        new_local_gradients = []
+        new_require_grad = obj.require_grad
+        
+        if obj.require_grad:
+            def grad_obj(grad: ndarray, obj_val: ndarray = obj_val, slices: Tuple[slice] = slices) -> ndarray:
+                """
+                Object gradient function of padding operation (take gradients from center field)
+                Args:
+                    grad (ndarray): Input gradient df / d(padding(x))
+                    obj_val (ndarray, optional): Object value - x. Defaults to obj_val.
+                    slices (Tuple[slice], optional): Slice for backprop gradient. Defaults to slices.
+
+                Returns:
+                    out_grad (ndarray): Object gradient
+                """
+                new_grad = grad[slices].copy()
+                return new_grad
+            
+            new_local_gradients.append((obj, grad_obj, 'padding'))
+
+        return Matrix(new_value, new_local_gradients, new_require_grad)
+    
+    @classmethod
+    def conv(cls, obj: 'Matrix', kernel: 'Matrix', 
+             stride: Union[int, Tuple[int], List[int]] = None, 
+             dilation: Union[int, Tuple[int], List[int]] = None, 
+             channel_last: bool = False) -> 'Matrix':
+        """
+        Create convolution Matrix [Batch, Channels_Out, *Output] (or [Batch, *Output, Channels_Out] if channel_last) 
+        of object Matrix [Batch, Channels_In, *Input] (or [Batch, *Input, Channels_In] if channel_last) and kernel [Channels_In, *Kernel, Channels_Out].
+        Args:
+            obj (Matrix): Object Matrix [Batch, Channels_In, *Input] (or [Batch, *Input, Channels_In] if channel_last) to make convolution along 
+            kernel (Matrix): Kernel [Channels_In, *Kernel, Channels_Out] to make convolution with
+            stride (Union[int, Tuple[int], List[int]], optional): Number of steps between windows [*Stride]. Defaults to None.
+            dilation (Union[int, Tuple[int], List[int]], optional): Number of steps between objects inside window [*Dilation]. Defaults to None.
+            channel_last (bool, optional): Flag if channels axis of Matrix is last. Defaults to False.
+
+        Raises:
+            ValueError: Object and kernel input channel mismatch
+
+        Returns:
+            out (Matrix): Convolution Matrix [Batch, Channels_Out, *Output] (or [Batch, *Output, Channels_Out] if channel_last)
+        """
+        obj_ndim = obj.ndim
+        batches = obj.shape[0]
+        if channel_last:
+            permutation = (0, -1) + tuple(1 + i for i in range(obj_ndim - 2))
+            obj = obj.transpose(permutation)
+        
+        # Kernel dimensions and sizes
+        kernel_ndim = kernel.ndim - 2
+        kernel_shape = kernel.shape[1:-1]
+        channels_in = kernel.shape[0]
+        channels_out = kernel.shape[-1]
+
+        if obj.shape[1] != channels_in:
+            raise ValueError(f"Channel mismatch: input has {obj.shape[1]}, kernel expects {channels_in}")
+        
+        # Create window view
+        window_view_obj = Matrix.window_view(obj, kernel_shape, stride, dilation)
+        out_shapes = window_view_obj.shape[2 : -kernel_ndim]
+        
+        # Permute and reshape window view
+        permutation = (0,) + tuple(2 + i for i in range(obj_ndim - 2)) + (1,) + tuple(obj_ndim + i for i in range(kernel_ndim))
+        window_view_obj = window_view_obj.transpose(permutation)
+        obj_reshape_size = (batches * math.prod(out_shapes), channels_in * math.prod(kernel_shape))
+        window_view_obj_rsh = window_view_obj.reshape(obj_reshape_size)
+        
+        # Reshape kernel
+        kernel_reshape_size = (channels_in * math.prod(kernel_shape), channels_out)
+        kernel_rsh = kernel.reshape(kernel_reshape_size)
+
+        # Compute convolution
+        convolution_raw = window_view_obj_rsh @ kernel_rsh
+        
+        # Reshape back convolution
+        if channel_last:
+            new_shape = (batches,) + out_shapes + (channels_out,)
+        else:
+            convolution_raw = convolution_raw.reshape((batches, math.prod(out_shapes), channels_out))
+            convolution_raw = convolution_raw.transpose((0, 2, 1))
+            new_shape = (batches, channels_out,) + out_shapes
+        convolution = convolution_raw.reshape(new_shape)
+        return convolution
+    
+    @classmethod
+    def pooling(cls, obj: 'Matrix',
+                window_size: Union[Tuple[int], List[int]],
+                stride: Union[Tuple[int], List[int]] = None,
+                dilation: Union[Tuple[int], List[int]] = None,
+                strategy: Callable[['Matrix', int], 'Matrix'] = None,
+                channel_last: bool = False) -> 'Matrix':
+        """
+        Create pooling matrix [Batch, Channels, *Input / window_size] (or [Batch, *Input / window_size, Channels] if channel_last) of object matrix [Batch, Channels, *Input] (or [Batch, *Input, Channels] if channel_last)
+        Args:
+            obj (Matrix): Matrix to take pooling from [Batch, Channels, *Input] (or [Batch, *Input, Channels] if channel_last)
+            window_size (Union[Tuple[int], List[int]]): Window size for creating view [*Kernel]
+            stride (Union[int, Tuple[int], List[int]], optional): Number of steps between windows [*Stride]. Defaults to None.
+            dilation (Union[int, Tuple[int], List[int]], optional): Number of steps between objects inside window [*Dilation]. Defaults to None.
+            strategy (Callable[[Matrix, int], Matrix], optional): Fuction of pooling. Defaults to Matrix.mean.
+            channel_last (bool, optional): Flag if channels axis of Matrix is last. Defaults to False.
+
+        Returns:
+            out (Matrix): Pooling Matrix [Batch, Channels, *Input / window_size] (or [Batch, *Input / window_size, Channels] if channel_last)
+        """
+        obj_ndim = obj.ndim
+        batches = obj.shape[0]
+        if channel_last:
+            permutation = (0, -1) + tuple(1 + i for i in range(obj_ndim - 2))
+            obj = obj.transpose(permutation)
+        channels = obj.shape[1]
+        window_ndim = len(window_size)
+
+        if stride is None:
+            stride = window_size
+        if strategy is None:
+            strategy = Matrix.mean
+
+        # Create window view
+        window_view_obj = Matrix.window_view(obj, window_size, stride, dilation)
+        out_shapes = window_view_obj.shape[2 : -window_ndim]
+
+        # Reshape window view
+        obj_reshape_size = (batches, channels,) + out_shapes + (math.prod(window_size),)
+        window_view_obj_rsh = window_view_obj.reshape(obj_reshape_size)
+
+        # Pooling
+        pooling = strategy(window_view_obj_rsh, axis=-1)
+        pool_ndim = pooling.ndim
+        
+        # Permute pooling
+        if channel_last:
+            permutation = (0,) + tuple(2 + i for i in range(pool_ndim - 2)) + (1,)
+            pooling = pooling.transpose(permutation)
+        
+        return pooling
+    
+    @classmethod
+    def upsample(cls, obj: 'Matrix', repeats: Union[int, Tuple[int], List[int]], axes: Union[int, Tuple[int], List[int]] = -1) -> 'Matrix':
+        """
+        Create upsampling Matrix (like repeat Matrix) with repeats coefficients along axes.
+        Args:
+            obj (Matrix): Matrix to upsample
+            repeats (Union[int, Tuple[int], List[int]]): Number of repeats along axes (broadcast to last axes)
+            axes (Union[int, Tuple[int], List[int]], optional): Axes to repeat. Defaults to -1.
+
+        Raises:
+            ValueError: Uncompatible repeats size with axes
+
+        Returns:
+            out (Matrix): Repeated Matrix along axes
+        """
+        # Make tuple of repeats
+        if isinstance(repeats, int):
+            repeats = (repeats,)
+        repeats = tuple(repeats)
+
+        # Make tuple of all positive axes
+        if isinstance(axes, int):
+            axes = (axes,)
+        axes = tuple(map(lambda axis: axis + obj.ndim if axis < 0 else axis, axes))
+
+        # Broadcast repeats to axes
+        if (len(repeats) != len(axes)) and (len(repeats) != 1):
+            raise ValueError(f"Uncompatible repeats size with axes: {len(repeats)} > {len(axes)}")
+        if (len(repeats) == 1) and (len(axes) > 1):
+            repeats = repeats * len(axes)
+
+        # Repeat value
+        obj_val = obj.value
+        new_value = obj_val.copy()
+        for ax, rep in zip(axes, repeats):
+            new_value = np.repeat(new_value, rep, ax)
+
+        new_local_gradients = []
+        new_require_grad = obj.require_grad
+
+        if obj.require_grad:
+            def grad_obj(grad: ndarray, obj_val: ndarray = obj_val, repeats: Union[int, Tuple[int], List[int]] = repeats, axes: Union[int, Tuple[int], List[int]] = axes) -> ndarray:
+                """
+                Object gradient function of upsample operation (put sum of gradients to field)
+                Args:
+                    grad (ndarray): Input gradient df / d(padding(x))
+                    new_val (ndarray, optional): Object value - x. Defaults to obj_val.
+                    repeats (Union[int, Tuple[int], List[int]]): Number of repeats along axes (broadcast to last axes). Defaults to repeats.
+                    axes (Union[int, Tuple[int], List[int]], optional): Axes to repeat. Defaults to axes.
+
+                Returns:
+                     out_grad (ndarray): Object gradient
+                """
+                new_grad = grad
+                # Sum repeats grads along axes
+                for ax, rep in zip(axes, repeats):
+                    new_shape = list(new_grad.shape)
+                    new_shape[ax] = new_shape[ax] // rep
+                    new_shape.insert(ax + 1, rep)
+                    new_grad = new_grad.reshape(tuple(new_shape))
+                    new_grad = np.sum(new_grad, axis = ax + 1)
+                return new_grad
+            
+            new_local_gradients.append((obj, grad_obj, 'upsample'))
 
         return Matrix(new_value, new_local_gradients, new_require_grad)
 
