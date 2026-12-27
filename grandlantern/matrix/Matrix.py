@@ -1,12 +1,12 @@
 import math
+from numpy import ndarray
 from copy import copy, deepcopy
 from collections import defaultdict
 from typing import Union, List, Tuple, Callable
 from grandlantern.backend import np, cupyx, is_gpu_array
-from numpy import ndarray
 
 
-EPS = 10e-10
+EPS = 1e-10
 
 
 class Matrix:
@@ -42,7 +42,7 @@ class Matrix:
             local_gradients = []
         if isinstance(array, Matrix):
             self.value = array.value
-            self.local_gradients_ = array.local_gradients
+            self.local_gradients_ = array.local_gradients_
         else:
             self.value = np.array(array, dtype=np.float32)
             self.local_gradients_ = local_gradients
@@ -426,7 +426,7 @@ class Matrix:
                     out_grad (ndarray): Self gradient
                 """
                 if self_val.ndim == 1:
-                    new_grad = grad @ other_val.T
+                    new_grad = np.outer(grad, other_val)
                 else:
                     new_grad = grad @ np.moveaxis(other_val, -1, -2)
                 return Matrix._broadcast_gradient(new_grad, self_val.shape)
@@ -1031,6 +1031,8 @@ class Matrix:
             axes = tuple([i for i in range(obj_val.ndim)])
         elif isinstance(axis, int):
             axes = (axis,)
+        else:
+            axes = tuple(axis)
         axes = tuple(map(lambda axis: axis + obj_val.ndim if axis < 0 else axis, axes))
         
         n_elements = 1
@@ -1066,6 +1068,55 @@ class Matrix:
             std = std.reshape(new_shape)
 
         return std
+
+    @classmethod
+    def take(cls, obj: 'Matrix', idx: Union['Matrix', ndarray], axis: int = -1) -> 'Matrix':
+        """
+        Take elements from Matrix by indexes
+        Args:
+            obj (Matrix): Matrix take elements from.
+            idx (Union[Matrix, ndarray]): Indexes of elements to take.
+            axis (int, optional): Axis along which take indexes. Defaults to -1.
+
+        Returns:
+            out (Matrix): Elements of Matrix by indexes
+        """
+        obj_val = obj.value
+        idx_val = idx.value.astype(int) if isinstance(idx, Matrix) else np.array(idx).astype(int)
+        
+        ndim = obj_val.ndim
+        if axis < 0:
+            axis = ndim + axis
+
+        new_value = np.take(obj_val, idx_val, axis=axis)
+        new_local_gradients = []
+        new_require_grad = obj.require_grad
+
+        if obj.require_grad:
+            def grad_obj(grad: ndarray, obj_val: ndarray = obj_val, idx_val: ndarray = idx_val, axis: int = axis) -> ndarray:
+                """
+                Object gradient function of take operation (it is previous input gradient putted at picked up indexes)
+                Args:
+                    grad (ndarray): Input gradient df / d(take(x))
+                    obj_val (ndarray, optional): Object value - x. Defaults to obj_val.
+                    idx_val (ndarray, optional): Picked indexes. Defaults to idx_val.
+                    axis (int, optional): Axis along which take. Defaults to axis.
+
+                Returns:
+                    out_grad (ndarray): Object gradient
+                """
+                new_grad = np.zeros(shape=obj_val.shape)
+                slicer = [slice(None)] * obj_val.ndim
+                slicer[axis] = idx_val
+                slicer = tuple(slicer)
+                if is_gpu_array(grad):
+                    cupyx.scatter_add(new_grad, slicer, grad)
+                else:
+                    np.add.at(new_grad, slicer, grad)
+                return new_grad
+
+            new_local_gradients.append((obj, grad_obj, 'take'))
+        return Matrix(new_value, new_local_gradients, new_require_grad)
 
     @classmethod
     def take_along_axis(cls, obj: 'Matrix', idx: Union['Matrix', ndarray], axis: int = -1) -> 'Matrix':
@@ -1720,13 +1771,13 @@ class Matrix:
         return pooling
     
     @classmethod
-    def upsample(cls, obj: 'Matrix', repeats: Union[int, Tuple[int], List[int]], axes: Union[int, Tuple[int], List[int]] = -1) -> 'Matrix':
+    def upsample(cls, obj: 'Matrix', repeats: Union[int, Tuple[int, ...], List[int]], axes: Union[int, Tuple[int, ...], List[int]] = -1) -> 'Matrix':
         """
         Create upsampling Matrix (like repeat Matrix) with repeats coefficients along axes.
         Args:
             obj (Matrix): Matrix to upsample
-            repeats (Union[int, Tuple[int], List[int]]): Number of repeats along axes (broadcast to last axes)
-            axes (Union[int, Tuple[int], List[int]], optional): Axes to repeat. Defaults to -1.
+            repeats (Union[int, Tuple[int, ...], List[int]]): Number of repeats along axes (broadcast to last axes)
+            axes (Union[int, Tuple[int, ...], List[int]], optional): Axes to repeat. Defaults to -1.
 
         Raises:
             ValueError: Uncompatible repeats size with axes
@@ -1828,6 +1879,9 @@ class Matrix:
                 if dependencies[parent] == 0:
                     stack.append(parent)
         return
+
+    def detach(self):
+        return Matrix(array = np.copy(self.value), require_grad = False)
 
     def __getitem__(self, idx):
         self_val = self.value
