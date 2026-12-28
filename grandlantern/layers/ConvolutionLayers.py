@@ -86,7 +86,7 @@ class ConvLayer(LinearLayer):
                 bias_shape = (1, self.n_neurons) + (1,) * (X_conv.ndim - 2)
                 X_conv = X_conv + self.bias.reshape(bias_shape)
  
-        return self.activation(X_conv)
+        return self.activation(X_conv, **kwargs)
 
     def __str__(self):
         return f"Convolutional Layer with kernel {self.kernel_size}, " \

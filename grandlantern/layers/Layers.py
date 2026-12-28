@@ -123,6 +123,7 @@ class LinearLayer(Layer):
         if self.biased:
             self.bias = Matrix.uniform(low=-k, high=k, shape=(self.n_neurons,), require_grad=True)
             self.parameters = [self.W, self.bias]
+        self.parameters += self.activation.get_parameters()
         super().initialize_weights(input_shape)
         return
 
@@ -143,9 +144,9 @@ class LinearLayer(Layer):
             self.initialize_weights(linear_shape)
 
         if self.biased:
-            return self.activation(X @ self.W + self.bias)
+            return self.activation(X @ self.W + self.bias, **kwargs)
 
-        return self.activation(X @ self.W)
+        return self.activation(X @ self.W, **kwargs)
 
     def __str__(self):
         return f"Linear Layer with n_neurons {self.n_neurons}, " \
