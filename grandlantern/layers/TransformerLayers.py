@@ -3,8 +3,7 @@ from typing import Tuple, Union
 from numpy import ndarray
 from grandlantern.backend import np
 from grandlantern.matrix import Matrix
-from grandlantern.layers import Layer, LinearLayer, LayerNormLayer, DropOutLayer, SequenceLayer
-from grandlantern.layers import Linear, ReLU
+from grandlantern.layers import Layer, LayerNormLayer, DropOutLayer, SequenceLayer
 from grandlantern.layers import BaseRegularizer
 
 NEG = -10e9
@@ -93,9 +92,10 @@ class MultiHeadAttentionLayer(Layer):
             self.bias_v = Matrix.uniform(low=-kv, high=kv, shape=(self.n_heads, 1, self.n_neurons), require_grad=True)
             self.bias_o = Matrix.uniform(low=-ko, high=ko, shape=(self.n_out), require_grad=True)
             self.parameters += [self.bias_q, self.bias_k, self.bias_v, self.bias_o]
- 
-        self.regularizer.define_params(self.parameters)
         return
+
+    def regularize(self) -> float:
+        return self.regularizer([self.Wq, self.Wk, self.Wv, self.Wo])
 
     def _update_cache_(self, Xk: Matrix, Xv: Matrix, reset_cache: bool):
         """
@@ -487,6 +487,9 @@ class SelfTransformerLayer(Layer):
         super().initialize_weights(input_shape)
         return
 
+    def regularize(self) -> float:
+        return self.attention_layer.regularize() + self.ffn_layer.regularize() + self.norm1.regularize() + self.norm2.regularize()
+
     def forward(self, X: Matrix, train_mode: bool, self_mask: Matrix = None, reset_cache: bool = False, **kwargs):
         """
         Self Transformer Layer forward operation \n
@@ -648,6 +651,10 @@ class CrossTransformerLayer(Layer):
                            	   self.norm3.get_parameters() + self.ffn_layer.get_parameters())
         super().initialize_weights(input_shape)
         return
+
+    def regularize(self) -> float:
+        return (self.self_attention_layer.regularize() + self.cross_attention_layer.regularize() + self.ffn_layer.regularize() + 
+                self.norm1.regularize() + self.norm2.regularize() + self.norm3.regularize())
 
     def forward(self, X: Matrix, H: Matrix, train_mode: bool, self_mask: Matrix = None, cross_mask: Matrix = None, reset_cache: bool = False, **kwargs):
         """

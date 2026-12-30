@@ -1,1 +1,1 @@
-from .Generator import BaseGenerator, AutoRegressiveEncoderGenerator
+from .Generator import BaseGenerator, AutoRegDecoderOnlyGenerator, AutoRegEncoderDecoderGenerator

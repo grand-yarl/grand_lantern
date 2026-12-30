@@ -9,18 +9,18 @@ class DatasetIterator:
     n_batches: int
     shuffle: bool
 
-    def __init__(self, dataset, batch_size, shuffle=True):
+    def __init__(self, dataset: Dataset, batch_size: int, shuffle: bool = True):
         self.dataset = dataset
         self.batch_size = batch_size
         self.shuffle = shuffle
         self.n_batches = 0
 
-    def fill(self, X, y):
+    def fill(self, X: ndarray, y: ndarray = None):
         self.dataset.fill(X, y)
         self.n_batches = int(np.ceil(len(self.dataset) / self.batch_size))
         return self
 
-    def batch(self, iteration):
+    def batch(self, iteration: int):
         start = iteration * self.batch_size
         end = min((iteration + 1) * self.batch_size, len(self.dataset))
         return self.dataset[start:end]

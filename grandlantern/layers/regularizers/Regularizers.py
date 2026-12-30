@@ -1,19 +1,14 @@
+from typing import List, Union
 from grandlantern.backend import np
 from grandlantern.matrix.Matrix import Matrix
 
 
 class BaseRegularizer:
-    parameters: list
 
     def __init__(self):
-        self.parameters = []
         return
 
-    def define_params(self, parameters):
-        self.parameters = parameters
-        return
-
-    def __call__(self):
+    def __call__(self, params: List[Matrix]) -> float:
         term = 0
         return term
 
@@ -29,9 +24,9 @@ class L1Regularizer(BaseRegularizer):
         self.l1 = l1
         return
 
-    def __call__(self):
+    def __call__(self, params: List[Matrix]) -> float:
         term = 0
-        for param in self.parameters:
+        for param in params:
             term += self.l1 * Matrix.sum(abs(param))
         return term
 
@@ -47,9 +42,9 @@ class L2Regularizer(BaseRegularizer):
         self.l2 = l2
         return
 
-    def __call__(self):
+    def __call__(self, params: List[Matrix]) -> float:
         term = 0
-        for param in self.parameters:
+        for param in params:
             term += self.l2 * Matrix.sum(param ** 2)
         return term
 
@@ -63,9 +58,9 @@ class ElasticNetRegularizer(L1Regularizer, L2Regularizer):
         L1Regularizer.__init__(self, l1=l1)
         L2Regularizer.__init__(self, l2=l2)
 
-    def __call__(self):
+    def __call__(self, params: List[Matrix]) -> float:
         term = 0
-        for param in self.parameters:
+        for param in params:
             term += self.l1 * Matrix.sum(abs(param)) + self.l2 * Matrix.sum(param ** 2)
         return term
 

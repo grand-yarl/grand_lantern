@@ -5,7 +5,6 @@ from grandlantern.matrix import Matrix
 from grandlantern.layers import Layer
 from grandlantern.layers import ActivationFunction, Tanh, Sigmoid
 from grandlantern.layers import BaseRegularizer
-from grandlantern.dataiterators import TOKEN_BOS
 
 
 class RNNCell(Layer):
@@ -58,6 +57,9 @@ class RNNCell(Layer):
         self.parameters += self.activation.get_parameters()
         super().initialize_weights(input_shape)
         return
+
+    def regularize(self) -> float:
+        return self.regularizer([self.Wx, self.Wh])
     
     def forward(self, X: Matrix, H: Matrix, **kwargs) -> Matrix:
         """
@@ -177,6 +179,9 @@ class LSTMCell(Layer):
                                self.bias_f, self.bias_i, self.bias_c, self.bias_o]
         super().initialize_weights(input_shape)
         return
+
+    def regularize(self) -> float:
+        return self.regularizer([self.Wfx, self.Wfh, self.Wix, self.Wih, self.Wcx, self.Wch, self.Wox, self.Woh])
 
     def forward(self, X: Matrix, H: Matrix, C: Matrix, **kwargs):
         """
@@ -313,6 +318,9 @@ class GRUCell(Layer):
         super().initialize_weights(input_shape)
         return
 
+    def regularize(self) -> float:
+        return self.regularizer([self.Wzx, self.Wzh, self.Wrx, self.Wrh, self.Whx, self.Whh])
+
     def forward(self, X: Matrix, H: Matrix, **kwargs):
         """
         GRU cell layer forward operation \n
@@ -401,6 +409,9 @@ class RecursiveLayer(Layer):
         super().initialize_weights(input_shape)
         return
 
+    def regularize(self) -> float:
+        return self.cell_layer.regularize()
+
     def forward(self, X: Matrix, H: Matrix = None, **kwargs):
         """
         Recursive layer forward operation \n
@@ -483,6 +494,9 @@ class BidirectionalRecursiveLayer(Layer):
         self.parameters = self.right_recursive.get_parameters() + self.left_recursive.get_parameters()
         super().initialize_weights(input_shape)
         return
+
+    def regularize(self) -> float:
+        return self.right_recursive.regularize() +  self.left_recursive.regularize()
     
     def forward(self, X: Matrix, **kwargs):
         """

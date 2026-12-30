@@ -4,7 +4,7 @@ from grandlantern.layers import Layer, SeqToSeqLayer
 from grandlantern.dataiterators import TOKEN_BOS, TOKEN_EOS
 
 class BaseGenerator():
-    def generate(self, model, X, mask=None):
+    def generate(self, model, X, X_mask=None):
         pass
 
     def __str__(self):

@@ -4,6 +4,7 @@ from grandlantern.backend import np
 from grandlantern.matrix import Matrix
 from grandlantern.layers import Layer
 from grandlantern.layers import ActivationFunction, Linear
+from grandlantern.dataiterators import TOKEN_BOS
 
 
 class SequenceLayer(Layer):
@@ -35,6 +36,12 @@ class SequenceLayer(Layer):
                     self.parameters.append(layer_param)
         super().initialize_weights(input_shape)
         return
+
+    def regularize(self) -> float:
+        term = 0
+        for layer in self.layers:
+            term += layer.regularize()
+        return term
 
     def forward(self, X: Union[Matrix, Tuple[Matrix]], **kwargs) -> Matrix:
         """
@@ -99,6 +106,12 @@ class SkipConnectionLayer(Layer):
         self.parameters += self.activation.get_parameters()
         super().initialize_weights(input_shape)
         return
+
+    def regularize(self) -> float:
+        term = self.skip_layer.regularize()
+        if self.identity_layer:
+            term = self.skip_layer.regularize() + self.identity_layer.regularize()
+        return term
 
     def forward(self, X: Matrix, **kwargs) -> Matrix:
         """
@@ -165,6 +178,9 @@ class SeqToSeqLayer(Layer):
         self.parameters = self.encoder.get_parameters() + self.decoder.get_parameters()
         super().initialize_weights(input_shape)
         return
+
+    def regularize(self) -> float:
+        return self.encoder.regularize() + self.decoder.regularize()
 
     def _shift_target_(self, Y: Matrix, Y_mask: Matrix = None):
         """

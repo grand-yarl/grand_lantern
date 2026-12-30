@@ -1,84 +1,14 @@
 import math
 from numpy import ndarray
-from typing import Tuple, List, Union
-from abc import ABC, abstractmethod
+from typing import Tuple
 from grandlantern.backend import np
 from grandlantern.matrix.Matrix import Matrix
-from .activation.Activation import ActivationFunction, Linear, Sigmoid, Tanh
+from grandlantern.layers import Layer
+from .activation.Activation import ActivationFunction
 from .regularizers.Regularizers import BaseRegularizer
 
 EPS = 1e-5
 NEG = -1e9
-
-class Layer(ABC):
-    """
-    Layer class for neural network usage.
-    ------------------------------------------------------------------------------------------------------------------------------------------------------------
-    Attributes:
-        parameters (List[Matrix]): Layer parameters to compute by backprop optimization
-        regularizer (BaseRegularizer): Layer regularizer to give parameter penalty
-        initialized_ (bool): Flag of layer parameter initialization
-    -------------------------------------------------------------------------------------------------------------------------------------------------------------
-    """
-    parameters: List[Matrix]
-    regularizer: BaseRegularizer
-    initialized_: bool
-
-    def __init__(self):
-        """
-        Layer class for neural network usage.
-        """
-        self.initialized_ = False
-        self.parameters = []
-        self.regularizer = BaseRegularizer()
-
-    def initialize_weights(self, input_shape: Union[int, Tuple[int, ...], List[int]], **kwargs):
-        """
-        Method for layer parameter initialization. Always use `super().initialize_weights(input_shape)` it at the END of your initialize_weights in descendants.
-        Args:
-            input_shape (Union[int, Tuple[int, ...], List[int]]): Shape, that is nessesary to init weights.
-        """
-        self.initialized_ = True
-        self.regularizer.define_params(self.parameters)
-        return
-
-    def get_parameters(self) -> List[Matrix]:
-        """
-        Method, that returns list of layer parameters.
-        Returns:
-            params (List[Matrix]): List of layer parameters.
-        """
-        return self.parameters
-
-    def get_regularizer(self):
-        """
-        Method, that returns layer regularizer.
-        Returns:
-            reguls (BaseRegularizer): Layer regularizer.
-        """
-        return self.regularizer
-
-    @abstractmethod
-    def forward(self, **kwargs) -> Matrix:
-        """
-        Layer forward computation method.
-        Raises:
-            NotImplementedError: Method is not implemented.
-        """
-        raise NotImplementedError()
-
-    def make_constant(self):
-        """
-        Method, that freezes all parameters.
-        Returns:
-            self (Layer): Return self layer.
-        """
-        for param in self.parameters:
-            param.require_grad = False
-        return self
-
-    def __str__(self):
-        return f"Base Layer."
 
 
 class LinearLayer(Layer):
@@ -126,6 +56,9 @@ class LinearLayer(Layer):
         self.parameters += self.activation.get_parameters()
         super().initialize_weights(input_shape)
         return
+
+    def regularize(self) -> float:
+        return self.regularizer([self.W])
 
     def forward(self, X: Matrix, **kwargs) -> Matrix:
         """
@@ -175,16 +108,18 @@ class BatchNormLayer(Layer):
     momentum: float
     channel_last: bool
  
-    def __init__(self, momentum: float = 0.9, channel_last: bool = False):
+    def __init__(self, momentum: float = 0.9, channel_last: bool = False, regularizer: BaseRegularizer = BaseRegularizer()):
         """
         Batch normalization layer class.
         Args:
             momentum (float, optional): Running latent momentum for mean and variance estimators. Defaults to 0.9.
             channel_last (bool, optional): Flag, if channel axis is last. Defaults to False.
+            regularizer (BaseRegularizer): Layer regularizer to give parameter penalty. Defaults to BaseRegularizer.
         """
         super().__init__()
         self.momentum = momentum
         self.channel_last = channel_last
+        self.regularizer = regularizer
         self.gamma = None
         self.beta = None
         self.running_mean = None
@@ -252,13 +187,16 @@ class LayerNormLayer(Layer):
     gamma: Matrix
     beta: Matrix
 
-    def __init__(self):
+    def __init__(self, regularizer: BaseRegularizer = BaseRegularizer()):
         """
         Layer normalization layer class.
+        Args:
+            regularizer (BaseRegularizer): Layer regularizer to give parameter penalty. Defaults to BaseRegularizer.
         """
         super().__init__()
         self.gamma = None
         self.beta = None
+        self.regularizer = regularizer
 
     def initialize_weights(self, input_shape: Tuple[int , ...]):
         n_features = input_shape[-1]
@@ -354,16 +292,18 @@ class EmbeddingLayer(Layer):
     emb_num: int
     emb_dim: int
 
-    def __init__(self, emb_num: int, emb_dim: int):
+    def __init__(self, emb_num: int, emb_dim: int, regularizer: BaseRegularizer = BaseRegularizer()):
         """
         Embedding layer class.
         Args:
             emb_num (int): Number of embeddings.
             emb_dim (int): Dimension of embeddings.
+            regularizer (BaseRegularizer): Layer regularizer to give parameter penalty. Defaults to BaseRegularizer.
         """
         super().__init__()
         self.emb_num = emb_num
         self.emb_dim = emb_dim
+        self.regularizer = regularizer
         return
 
     def initialize_weights(self, input_shape: Tuple[int, ...]):

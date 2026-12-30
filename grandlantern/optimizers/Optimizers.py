@@ -1,3 +1,4 @@
+from numpy import ndarray
 from grandlantern.backend import np
 from grandlantern.matrix.Matrix import Matrix
 
@@ -33,7 +34,7 @@ class SGD(Optimizer):
 
     def optimize(self, parameters: Matrix):
         for param in parameters:
-            if param.grad_ is None:
+            if (param.require_grad == False) or (param.grad_ is None):
                 continue
             if self.clip:
               self.clipping(param)  
@@ -43,7 +44,7 @@ class SGD(Optimizer):
 
 class NAD(SGD):
     inertia_moment: float
-    last_gradients: dict[Matrix, np.ndarray]
+    last_gradients: dict[Matrix, ndarray]
 
     def __init__(self, learning_rate: float, inertia_moment: float, clip: float = None):
         SGD.__init__(self, learning_rate, clip=clip)
@@ -61,7 +62,7 @@ class NAD(SGD):
 
     def optimize(self, parameters: Matrix):
         for param in parameters:
-            if param.grad_ is None:
+            if (param.require_grad == False) or (param.grad_ is None):
                 continue
             if self.clip:
                 self.clipping(param)
@@ -71,7 +72,7 @@ class NAD(SGD):
 
 
 class Adagrad(SGD):
-    sum_square_grad: dict[Matrix, np.ndarray]
+    sum_square_grad: dict[Matrix, ndarray]
 
     def __init__(self, learning_rate: float, clip: float = None):
         SGD.__init__(self, learning_rate, clip=clip)
@@ -87,7 +88,7 @@ class Adagrad(SGD):
 
     def optimize(self, parameters: Matrix):
         for param in parameters:
-            if param.grad_ is None:
+            if (param.require_grad == False) or (param.grad_ is None):
                 continue
             if self.clip:
                 self.clipping(param)
@@ -134,7 +135,7 @@ class Adam(NAD, RMSProp):
         self.iteration += 1
 
         for param in parameters:
-            if param.grad_ is None:
+            if (param.require_grad == False) or (param.grad_ is None):
                 continue
             if self.clip:
                 self.clipping(param)

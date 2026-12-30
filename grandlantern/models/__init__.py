@@ -1,1 +1,1 @@
-from .Model import SequenceModel, EncDecTransformerModel
+from .Model import Model
